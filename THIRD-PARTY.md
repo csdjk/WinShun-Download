@@ -1,0 +1,6 @@
+# Third-party notices
+
+- WinShun host protocol and Windows handle utilities come from [LingCore/WinShun](https://github.com/LingCore/WinShun/tree/19ba2bd4d00d2b3227f2355aa4c236337a7c4ceb). Copyright (c) 2026 LingCore. See LICENSE for the MIT terms.
+- The browser and application icons use Phosphor Icons. See browser/Phosphor-LICENSE.txt in the plugin or package/browser/Phosphor-LICENSE.txt in the source tree.
+- The plugin dynamically links to Qt 6.12.0 Core and Network provided by WinShun. It includes the unmodified Windows Schannel TLS plugin from Qt Base 6.12.0 (MSVC 2022 x64), copyright The Qt Company Ltd and other contributors. The Qt components are used under the GNU Lesser General Public License version 3. See licenses/LGPL-3.0-only.txt and licenses/GPL-3.0-only.txt. The Qt components may be replaced with compatible modified builds. Debugging modifications by reverse engineering is permitted.
+- [Qt Base 6.12.0 source](https://github.com/qt/qtbase/tree/v6.12.0) · [Source archive](https://download.qt.io/archive/qt/6.12/6.12.0/submodules/qtbase-everywhere-src-6.12.0.tar.xz) · [Windows build instructions](https://doc.qt.io/qt-6/windows-building.html). To replace the TLS backend, build Qt Base as shared libraries with Schannel enabled and replace tls/qschannelbackend.dll in the plugin directory while the plugin is stopped.
