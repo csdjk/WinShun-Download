@@ -20,24 +20,6 @@ namespace {
 
 constexpr size_t maxRanges = 256;
 
-QString safeName(QString name)
-{
-    name = name.section(u'/', -1).section(u'\\', -1).trimmed();
-    static const QRegularExpression invalid(uR"([<>:"/\\|?*\p{Cc}\p{Cf}])"_s);
-    name.replace(invalid, u"_"_s);
-    if (name.size() > 180) {
-        const auto dot = name.lastIndexOf(u'.');
-        name = dot > name.size() - 18 ? name.left(160) + name.mid(dot) : name.left(180);
-    }
-    while (name.endsWith(u'.') || name.endsWith(u' '))
-        name.chop(1);
-    static const QRegularExpression device(uR"(^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$))"_s,
-        QRegularExpression::CaseInsensitiveOption);
-    if (device.match(name).hasMatch())
-        name.prepend(u'_');
-    return name.isEmpty() ? u"download"_s : name;
-}
-
 QString validator(Http* http)
 {
     const auto tag = http->header(WINHTTP_QUERY_ETAG);
@@ -74,6 +56,24 @@ qint64 rangeSize(Http* http, qint64 start, qint64 end)
 }
 
 } // namespace
+
+QString safeName(QString name)
+{
+    name = name.section(u'/', -1).section(u'\\', -1).trimmed();
+    static const QRegularExpression invalid(uR"([<>:"/\\|?*\p{Cc}\p{Cf}])"_s);
+    name.replace(invalid, u"_"_s);
+    if (name.size() > 180) {
+        const auto dot = name.lastIndexOf(u'.');
+        name = dot > name.size() - 18 ? name.left(160) + name.mid(dot) : name.left(180);
+    }
+    while (name.endsWith(u'.') || name.endsWith(u' '))
+        name.chop(1);
+    static const QRegularExpression device(uR"(^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$))"_s,
+        QRegularExpression::CaseInsensitiveOption);
+    if (device.match(name).hasMatch())
+        name.prepend(u'_');
+    return name.isEmpty() ? u"download"_s : name;
+}
 
 qint64 responseSize(Http* http, int status)
 {

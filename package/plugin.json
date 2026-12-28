@@ -3,8 +3,8 @@
   "manifest": 1,
   "id": "csdjk.download",
   "name": {"zh": "下载管理", "en": "Downloads"},
-  "version": "1.9.1",
-  "description": {"zh": "分段下载、排队和断点续传。自动连接 Chrome 或 Edge 扩展，接管下载、发现网页视频。", "en": "Queue, accelerate and resume downloads. Automatically connect the Chrome or Edge extension for downloads and videos."},
+  "version": "1.9.2",
+  "description": {"zh": "分段下载、排队和断点续传，支持下载 GitHub 文件夹。自动连接 Chrome 或 Edge 扩展，接管下载、发现网页视频。", "en": "Queue, accelerate and resume downloads, including GitHub folders. Automatically connect the Chrome or Edge extension for downloads and videos."},
   "author": "csdjk",
   "homepage": "https://github.com/csdjk/WinShun-Download",
   "license": "MIT",
@@ -15,14 +15,15 @@
     "id": "download",
     "keyword": ["dm", "下载"],
     "title": {"zh": "下载管理", "en": "Downloads"},
-    "description": {"zh": "打开任务列表，或粘贴链接后按回车下载", "en": "Open the queue or paste a link and press Enter to download"},
-    "hint": {"zh": "粘贴下载链接，留空管理任务", "en": "paste a link or leave blank to manage downloads"},
+    "description": {"zh": "打开任务列表，或粘贴链接/GitHub 文件夹地址后按回车下载", "en": "Open the queue, or paste a link / GitHub folder URL and press Enter"},
+    "hint": {"zh": "粘贴下载链接或 GitHub 文件夹地址，留空管理任务", "en": "paste a link or GitHub folder URL, blank to manage downloads"},
     "icon": "ph:download-simple"
   }],
   "settings": [
     {"key": "folder", "type": "folder", "title": {"zh": "默认保存位置", "en": "Default folder"}, "hint": {"zh": "留空使用系统下载文件夹", "en": "Leave blank for Downloads"}, "default": ""},
     {"key": "parallel", "type": "choice", "title": {"zh": "同时下载的任务数", "en": "Simultaneous downloads"}, "options": ["1", "2", "3", "4"], "default": "2"},
     {"key": "connections", "type": "choice", "title": {"zh": "每个文件的最大连接数", "en": "Maximum connections per file"}, "options": ["1", "2", "4", "8", "16", "32"], "default": "32"},
-    {"key": "browserIntegration", "type": "bool", "title": {"zh": "连接浏览器", "en": "Connect browsers"}, "hint": {"zh": "自动连接 Chrome 和 Edge 扩展，关闭后仅手动下载", "en": "Connect Chrome and Edge automatically. Turn off for manual downloads only."}, "default": true}
+    {"key": "browserIntegration", "type": "bool", "title": {"zh": "连接浏览器", "en": "Connect browsers"}, "hint": {"zh": "自动连接 Chrome 和 Edge 扩展，关闭后仅手动下载", "en": "Connect Chrome and Edge automatically. Turn off for manual downloads only."}, "default": true},
+    {"key": "githubToken", "type": "password", "title": {"zh": "GitHub 访问令牌（可选）", "en": "GitHub token (optional)"}, "hint": {"zh": "仅用于读取 GitHub 文件夹清单，提高接口限额；无需权限，留空即可", "en": "Only used to list GitHub folders with a higher rate limit; no scopes needed, leave blank if unused"}, "default": ""}
   ]
 }

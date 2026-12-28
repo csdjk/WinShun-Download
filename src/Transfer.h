@@ -14,6 +14,7 @@ namespace downloads {
 class Http;
 
 QUrl parseLink(const QString& text);
+QString safeName(QString name);
 QString fileName(const QUrl& url, const QString& disposition = {});
 qint64 responseSize(Http* http, int status);
 bool browserResponse(Http* http, bool video);

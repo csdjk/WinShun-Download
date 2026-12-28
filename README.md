@@ -6,6 +6,10 @@
 
 在 Win顺 里输入 `dm ` 或 `下载 `，按回车打开任务窗口。也可以直接输入 `dm https://example.org/archive.zip`，把示例换成你的文件直链，按回车开始下载。输入时不会联网。
 
+**下载 GitHub 文件夹**：把 `dm` 后的链接换成 GitHub 目录地址，例如
+`dm https://github.com/ZaneAtega/Three-js-Anime-Shader/tree/9fbe00ebf16449e38cf55a1db37dca3fb1b2c879/assets/models/anims/Shorekeeper`，
+插件会读取该目录及其子目录下的全部文件，按原始目录结构建好子文件夹并逐个加入下载队列（同样支持分段、断点续传和代理）。也支持 `/blob/` 单文件链接，会自动转成直链。匿名访问 GitHub 接口有每小时限额；若提示限流，可在插件设置里填写无需任何权限的 GitHub 访问令牌提高限额。令牌只发往 `api.github.com`，不写入任务记录。
+
 ## 安装和使用
 
 需要 Windows x64 和 Win顺 0.89.0 或更高版本，宿主需提供 Qt 6.12.0 Core、Network。下载 `.wsplugin` 后，在 Win顺 的「设置 → 插件 → 添加插件」选择安装包，核对来源和权限后确认。社区原生插件未经官方代码审核，会以当前用户权限运行。
@@ -74,7 +78,7 @@
 
 ## 源码、构建和验证
 
-社区版 1.9.1 对应源码标签 [v1.9.1](https://github.com/csdjk/WinShun-Download/tree/v1.9.1)，内含扩展 1.3.1。采用 MIT 许可证，详见 [LICENSE](LICENSE) 和 [第三方组件说明](THIRD-PARTY.md)。
+社区版 1.9.1 对应源码标签 [v1.9.1](https://github.com/csdjk/WinShun-Download/tree/v1.9.1)，内含扩展 1.3.1；1.9.2 在 1.9.1 基础上新增 GitHub 文件夹下载。采用 MIT 许可证，详见 [LICENSE](LICENSE) 和 [第三方组件说明](THIRD-PARTY.md)。
 
 准备 Windows x64、Visual Studio 2022 的 C++ 桌面开发工具及 Windows SDK、CMake 3.22+、Qt 6.12.0 MSVC 2022 x64（含 Network、Test 与 Schannel）和 Node.js 22.7+。在 x64 Developer PowerShell 中运行，将第一行改为本机的 Qt 安装目录。
 

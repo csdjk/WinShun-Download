@@ -31,7 +31,7 @@ target_link_libraries(WinShunBrowser PRIVATE crypt32)
 set_target_properties(WinShunBrowser PROPERTIES AUTOMOC OFF MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 qt_add_executable(WinShunDownload
-    src/main.cpp src/Proxy.cpp src/Http.cpp src/Transfer.cpp src/ProgressPopup.cpp
+    src/main.cpp src/Proxy.cpp src/Http.cpp src/Transfer.cpp src/GitHub.cpp src/ProgressPopup.cpp
     src/DownloadTray.cpp src/BrowserBridge.cpp src/BrowserSetup.cpp src/Protocol.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/download.rc")
 target_include_directories(WinShunDownload PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -80,4 +80,7 @@ if(BUILD_TESTING)
     set_tests_properties(download_plugin PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME download_connect COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/download-connect.mjs")
+    qt_add_executable(tst_github tests/tst_github.cpp src/GitHub.cpp)
+    target_link_libraries(tst_github PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+    add_test(NAME download_github COMMAND tst_github)
 endif()

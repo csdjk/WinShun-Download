@@ -4,9 +4,11 @@
 #include "ProgressPopup.h"
 #include "Transfer.h"
 #include "Http.h"
+#include "GitHub.h"
 #include <utility>
 #include "Protocol.h"
 
+#include <QByteArrayView>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -538,17 +540,24 @@ private:
         const auto link = parseLink(text);
         if (link.isEmpty())
             return zh ? u"请输入有效的 HTTP 或 HTTPS 下载链接"_s : u"Enter a valid HTTP or HTTPS link"_s;
+        GitHubFolder folder;
+        const bool github = parseGitHubFolder(link, folder);
+        const QUrl target = github && folder.blob ? gitHubRawUrl(folder, folder.path) : link;
         if (destination == QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)
             && !destination.isEmpty() && !QFileInfo::exists(destination))
             QDir().mkdir(destination);
         if (!QDir::isAbsolutePath(destination) || !QFileInfo(destination).isDir())
             return zh ? u"请选择已有的保存文件夹"_s : u"Choose an existing folder"_s;
+        if (github && !folder.blob) {
+            expandGitHub(folder, destination);
+            return {};
+        }
         for (const auto* job : std::as_const(jobs))
-            if (job->url == link && QDir(job->folder) == QDir(destination))
+            if (job->url == target && QDir(job->folder) == QDir(destination))
                 return zh ? u"此链接已在任务列表中"_s : u"This link is already in the queue"_s;
         if (jobs.size() >= maxJobs)
             return zh ? u"任务已达 100 个，请先清理记录"_s : u"100 tasks reached. Clear some history first."_s;
-        auto* added = new Transfer(link, destination, this);
+        auto* added = new Transfer(target, destination, this);
         added->browserSize = browserSize;
         added->video = video;
         watch(added);
@@ -559,6 +568,106 @@ private:
         follow(added);
         schedule();
         return browserSize >= -1 && added->state == Transfer::Failed ? added->error : QString();
+    }
+
+    void stopGitHub()
+    {
+        if (auto* fetch = std::exchange(folderFetch, nullptr)) {
+            fetch->cancel();
+            fetch->deleteLater();
+        }
+        folderFetchBody.clear();
+        folderFetchStatus = 0;
+        folderFetchLarge = false;
+    }
+
+    void expandGitHub(const GitHubFolder& folder, const QString& destination)
+    {
+        stopGitHub();
+        const QString base = QDir(destination).filePath(
+            safeName(folder.path.isEmpty() ? folder.repo : folder.path.section(u'/', -1)));
+        const QString token = settings.value(u"githubToken"_s).toString().trimmed();
+        auto* fetch = folderFetch = new Http(this, Proxy::current);
+        connect(fetch, &Http::headers, this, [this](int status) { folderFetchStatus = status; });
+        connect(fetch, &Http::data, this, [this](QByteArrayView bytes) {
+            if (folderFetchBody.size() + bytes.size() > 16 * 1024 * 1024) {
+                folderFetchLarge = true;
+                folderFetchBody.clear();
+                return;
+            }
+            folderFetchBody.append(bytes.data(), bytes.size());
+        });
+        connect(fetch, &Http::finished, this, [this, folder, base](unsigned long error) {
+            auto* http = std::exchange(folderFetch, nullptr);
+            const int status = folderFetchStatus;
+            const bool large = folderFetchLarge;
+            QByteArray body = std::exchange(folderFetchBody, {});
+            folderFetchStatus = 0;
+            folderFetchLarge = false;
+            if (http) {
+                http->cancel();
+                http->deleteLater();
+            }
+            if (error || status < 200 || status >= 300) {
+                notice(zh ? u"无法读取 GitHub 文件夹，请检查链接、网络或代理（HTTP %1）"_s.arg(status)
+                         : u"Cannot read the GitHub folder. Check the link, network or proxy (HTTP %1)"_s.arg(status));
+                return;
+            }
+            if (large)
+                return notice(zh ? u"GitHub 文件夹清单过大，无法一次列出"_s : u"The GitHub folder listing is too large"_s);
+            QVector<GitHubFile> files;
+            switch (parseGitHubTree(body, folder, files)) {
+            case GitHubError::BadJson:
+                return notice(zh ? u"GitHub 返回的数据无法解析"_s : u"Could not parse GitHub's response"_s);
+            case GitHubError::Truncated:
+                return notice(zh ? u"GitHub 文件夹太大，无法一次列出全部文件"_s : u"The GitHub folder is too large to list at once"_s);
+            case GitHubError::Empty:
+                return notice(zh ? u"该 GitHub 文件夹没有可下载的文件"_s : u"No downloadable files in that GitHub folder"_s);
+            case GitHubError::TooMany:
+                return notice(zh ? u"文件超过 1000 个，请先缩小目录"_s : u"More than 1000 files; choose a smaller folder"_s);
+            case GitHubError::Ok: break;
+            }
+            if (!QDir().mkpath(base))
+                return notice(zh ? u"无法创建保存文件夹"_s : u"Cannot create the destination folder"_s);
+            int added = 0, skipped = 0;
+            for (const auto& file : files) {
+                if (jobs.size() >= maxJobs) {
+                    ++skipped;
+                    continue;
+                }
+                QString target = base;
+                const auto parts = file.relPath.split(u'/', Qt::SkipEmptyParts);
+                for (int i = 0; i + 1 < parts.size(); ++i)
+                    target = QDir(target).filePath(safeName(parts.at(i)));
+                if (!QDir().mkpath(target)) {
+                    ++skipped;
+                    continue;
+                }
+                const auto raw = file.raw;
+                bool exists = false;
+                for (const auto* job : std::as_const(jobs))
+                    if (job->url == raw && QDir(job->folder) == QDir(target)) {
+                        exists = true;
+                        break;
+                    }
+                if (exists) {
+                    ++skipped;
+                    continue;
+                }
+                auto* job = new Transfer(raw, target, this);
+                job->name = safeName(parts.isEmpty() ? file.relPath : parts.last());
+                watch(job);
+                follow(job);
+                ++added;
+            }
+            save();
+            schedule();
+            const QString suffix = skipped ? (zh ? u"，跳过 %1 个"_s.arg(skipped) : u", skipped %1"_s.arg(skipped)) : QString();
+            notice(zh ? u"已添加 %1 个文件%2"_s.arg(added).arg(suffix)
+                     : u"Added %1 file(s)%2"_s.arg(added).arg(suffix), false);
+        });
+        notice(zh ? u"正在读取 GitHub 文件夹…"_s : u"Reading the GitHub folder…"_s, false);
+        fetch->get(gitHubApiUrl(folder), {}, {}, token);
     }
 
     QString label(const Transfer& job) const
@@ -832,7 +941,7 @@ private:
         }
         const Array addRow {
             Object {{u"type"_s, u"input"_s}, {u"id"_s, u"url"_s}, {u"fill"_s, true}, {u"clearable"_s, true}, {u"maxLength"_s, 8192},
-                {u"placeholder"_s, zh ? u"粘贴 HTTP 或 HTTPS 下载链接"_s : u"Paste an HTTP or HTTPS download link"_s}},
+                {u"placeholder"_s, zh ? u"粘贴下载链接或 GitHub 文件夹链接"_s : u"Paste a download link or GitHub folder URL"_s}},
             button(u"add"_s, zh ? u"开始下载"_s : u"Download"_s, u"ph:download-simple"_s, true)};
         auto restore = button(u"showPopup"_s, zh ? u"显示浮窗"_s : u"Show popup"_s, u"ph:picture-in-picture"_s);
         restore.insert(u"disabled"_s, !popupHidden);
@@ -988,10 +1097,19 @@ private:
         Array items;
         if (!text.isEmpty()) {
             const bool valid = !link.isEmpty();
+            GitHubFolder gh;
+            const bool isFolder = valid && parseGitHubFolder(link, gh);
+            const QString title = !valid
+                ? (zh ? u"请输入有效的 HTTP 或 HTTPS 链接"_s : u"Enter a valid HTTP or HTTPS link"_s)
+                : isFolder && !gh.blob
+                    ? (zh ? u"下载 GitHub 文件夹 "_s : u"Download GitHub folder "_s) + gh.repo + (gh.path.isEmpty() ? QString() : u"/"_s + gh.path)
+                    : (zh ? u"下载 "_s : u"Download "_s) + fileName(isFolder ? gitHubRawUrl(gh, gh.path) : link);
+            const QString dest = isFolder && !gh.blob
+                ? QDir(folder()).filePath(safeName(gh.path.isEmpty() ? gh.repo : gh.path.section(u'/', -1)))
+                : folder();
             items.append(Object {{u"id"_s, u"add"_s}, {u"valid"_s, valid}, {u"icon"_s, u"ph:download-simple"_s},
-                {u"title"_s, valid ? (zh ? u"下载 "_s : u"Download "_s) + fileName(link)
-                                    : (zh ? u"请输入有效的 HTTP 或 HTTPS 链接"_s : u"Enter a valid HTTP or HTTPS link"_s)},
-                {u"subtitle"_s, interactive && valid ? QDir::toNativeSeparators(folder()) : QString()}});
+                {u"title"_s, title},
+                {u"subtitle"_s, interactive && valid ? QDir::toNativeSeparators(dest) : QString()}});
         }
         items.append(Object {{u"id"_s, u"manage"_s}, {u"title"_s, title()}, {u"favorite"_s, true}, {u"icon"_s, u"ph:queue"_s},
             {u"subtitle"_s, zh ? u"新建下载，查看进度和历史记录"_s : u"New download, progress and history"_s}});
@@ -1043,6 +1161,7 @@ private:
 
     void shutdown()
     {
+        stopGitHub();
         if (tick.isActive()) {
             for (auto* job : std::as_const(jobs))
                 if (job->state == Transfer::Running)
@@ -1057,6 +1176,10 @@ private:
     bool zh = true, hostUi = false, visible = false, readable = true, storageOk = true;
     bool proxyOpen = false;
     Http* proxyTest = nullptr;
+    Http* folderFetch = nullptr;
+    QByteArray folderFetchBody;
+    int folderFetchStatus = 0;
+    bool folderFetchLarge = false;
     QString proxyPath;
     Object proxyValues;
     QString queue, removing;

@@ -121,11 +121,12 @@ void Http::started(bool ok)
     m_timeout.start();
 }
 
-void Http::get(const QUrl& url, const QString& range, const QString& validator)
+void Http::get(const QUrl& url, const QString& range, const QString& validator, const QString& bearer)
 {
     m_url = url;
     m_range = range;
     m_validator = validator;
+    m_bearer = bearer;
     send();
 }
 
@@ -172,6 +173,8 @@ void Http::viaProxy()
         req.setRawHeader("Range", "bytes=" + m_range.toLatin1());
     if (!m_validator.isEmpty())
         req.setRawHeader("If-Range", m_validator.toLatin1());
+    if (!m_bearer.isEmpty() && m_url.host().compare(u"api.github.com"_s, Qt::CaseInsensitive) == 0)
+        req.setRawHeader("Authorization", "Bearer " + m_bearer.toLatin1());
     m_timeout.start();
     auto* reply = m_reply = manager->get(req);
     reply->setReadBufferSize(128 * 1024);
@@ -257,6 +260,9 @@ void Http::send()
         fields += u"Range: bytes="_s + range + u"\r\n"_s;
     if (!validator.isEmpty())
         fields += u"If-Range: "_s + validator + u"\r\n"_s;
+    if (!m_bearer.isEmpty() && host.compare(u"api.github.com"_s, Qt::CaseInsensitive) == 0
+        && !m_bearer.contains(u'\r') && !m_bearer.contains(u'\n'))
+        fields += u"Authorization: Bearer "_s + m_bearer + u"\r\n"_s;
     started(WinHttpSendRequest(m_request, qUtf16Printable(fields), static_cast<DWORD>(fields.size()), nullptr, 0, 0, value));
 }
 
