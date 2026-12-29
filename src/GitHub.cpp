@@ -20,7 +20,7 @@ bool safeSegment(const QString& segment)
     if (segment.isEmpty() || segment == u"."_s || segment == u".."_s || segment.size() > 256)
         return false;
     for (QChar c : segment)
-        if (c == u'\\' || c == u'/' || c == u':' || c.isControl() || c == QChar::Null)
+        if (c == u'\\' || c == u'/' || c == u':' || c.category() == QChar::Other_Control || c == QChar::Null)
             return false;
     return true;
 }
@@ -30,7 +30,7 @@ QString encodePath(const QString& path)
     QStringList out;
     for (const auto& segment : path.split(u'/', Qt::SkipEmptyParts))
         out.append(QString::fromLatin1(QUrl::toPercentEncoding(segment, "-._~")));
-    return out.join(u'/'_s);
+    return out.join(u"/"_s);
 }
 
 } // namespace
@@ -41,7 +41,7 @@ bool parseGitHubFolder(const QUrl& url, GitHubFolder& out)
         return false;
     if (url.host().compare(u"github.com"_s, Qt::CaseInsensitive) != 0)
         return false;
-    if (url.authority().contains(u'@'_s))
+    if (url.authority().contains(u'@'))
         return false;
     const int port = url.port(-1);
     if (port != -1 && port != 80 && port != 443)
@@ -69,7 +69,7 @@ bool parseGitHubFolder(const QUrl& url, GitHubFolder& out)
             return false;
         path.append(parts.at(i));
     }
-    const QString folder = path.join(u'/'_s);
+    const QString folder = path.join(u"/"_s);
     if (kind == u"blob"_s && folder.isEmpty())
         return false;
 
@@ -107,7 +107,7 @@ GitHubError parseGitHubTree(const QByteArray& json, const GitHubFolder& folder, 
     if (tree.isEmpty())
         return GitHubError::Empty;
 
-    const QString prefix = folder.path.isEmpty() ? QString() : folder.path + u'/'_s;
+    const QString prefix = folder.path.isEmpty() ? QString() : folder.path + u"/"_s;
     for (const auto& value : tree) {
         const auto item = value.toObject();
         if (item.value(u"type"_s).toString() != u"blob"_s)
@@ -122,7 +122,7 @@ GitHubError parseGitHubTree(const QByteArray& json, const GitHubFolder& folder, 
         if (rel.isEmpty())
             continue;
         bool valid = true;
-        for (const auto& segment : rel.split(u'/'_s, Qt::SkipEmptyParts))
+        for (const auto& segment : rel.split(u"/"_s, Qt::SkipEmptyParts))
             if (!safeSegment(segment)) {
                 valid = false;
                 break;

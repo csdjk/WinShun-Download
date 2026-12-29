@@ -6,6 +6,7 @@
 #include <QTest>
 
 using namespace Qt::StringLiterals;
+using namespace downloads;
 
 class GitHubTest : public QObject {
     Q_OBJECT
@@ -45,8 +46,8 @@ private slots:
         QCOMPARE(gitHubRawUrl(gh, u"assets/models/anims/Shorekeeper/Nature.glb"_s).toString(),
             u"https://raw.githubusercontent.com/ZaneAtega/Three-js-Anime-Shader/9fbe00eb/assets/models/anims/Shorekeeper/Nature.glb"_s);
         GitHubFolder spaced {u"a"_s, u"b"_s, u"main"_s, u"dir"_s};
-        QCOMPARE(gitHubRawUrl(spaced, u"dir/a b.png"_s).toString(),
-            u"https://raw.githubusercontent.com/a/b/main/dir/a%20b.png"_s);
+        QCOMPARE(gitHubRawUrl(spaced, u"dir/a b.png"_s).toEncoded(),
+            QByteArray("https://raw.githubusercontent.com/a/b/main/dir/a%20b.png"));
     }
 
     void parseTree()
