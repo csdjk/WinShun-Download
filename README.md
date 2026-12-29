@@ -1,14 +1,26 @@
 # Win顺下载管理
 
-[下载安装包](https://github.com/csdjk/WinShun-Download/releases/download/v1.9.1/csdjk.download-1.9.1.wsplugin) · [浏览器扩展](https://github.com/csdjk/WinShun-Download/releases/download/v1.9.1/WinShun-Download-Browser-1.3.1.zip) · [所有版本](https://github.com/csdjk/WinShun-Download/releases)
+[下载插件 1.9.3](https://github.com/csdjk/WinShun-Download/releases/download/v1.9.3/csdjk.download-1.9.3.wsplugin) · [浏览器扩展 1.3.1](https://github.com/csdjk/WinShun-Download/releases/download/v1.9.3/WinShun-Download-Browser-1.3.1.zip) · [更新说明](https://github.com/csdjk/WinShun-Download/releases/tag/v1.9.3) · [所有版本](https://github.com/csdjk/WinShun-Download/releases)
 
-`csdjk.download` 是由 [csdjk](https://github.com/csdjk) 维护的 Win顺社区原生插件。支持多任务排队、分段下载、断点续传、独立代理和按域名分流。可选的浏览器扩展支持接管下载和查找当前页面的视频。
+`csdjk.download` 是由 [csdjk](https://github.com/csdjk) 维护的 Win顺社区原生插件。支持下载公开 GitHub 文件夹、多任务排队、分段下载、断点续传、独立代理和按域名分流。可选的浏览器扩展支持接管下载和查找当前页面的视频。
+
+WinShun Downloads is a community plugin for Windows x64. Paste a public GitHub folder URL into WinShun, select **Download GitHub folder** and press Enter. You can also type `dm` followed by a space and the URL. Files keep their subfolders, and each download can be paused, resumed or retried independently.
 
 在 Win顺 里输入 `dm ` 或 `下载 `，按回车打开任务窗口。也可以直接输入 `dm https://example.org/archive.zip`，把示例换成你的文件直链，按回车开始下载。输入时不会联网。
 
-**下载 GitHub 文件夹**：把 `dm` 后的链接换成 GitHub 目录地址，例如
-`dm https://github.com/ZaneAtega/Three-js-Anime-Shader/tree/9fbe00ebf16449e38cf55a1db37dca3fb1b2c879/assets/models/anims/Shorekeeper`，
-插件会读取该目录及其子目录下的全部文件，按原始目录结构建好子文件夹并逐个加入下载队列（同样支持分段、断点续传和代理）。也支持 `/blob/` 单文件链接，会自动转成直链。匿名访问 GitHub 接口有每小时限额；若提示限流，可在插件设置里填写无需任何权限的 GitHub 访问令牌提高限额。令牌只发往 `api.github.com`，不写入任务记录。
+## 下载 GitHub 文件夹
+
+复制公开仓库的文件夹地址，粘贴到 Win顺 搜索框，选中「下载 GitHub 文件夹」并按回车。也可以在「下载管理」里粘贴链接、选好保存位置，点「开始下载」，或直接输入下面的命令。
+
+```text
+dm https://github.com/zeroruka/GI-Assets/tree/main/Models/Characters/Ganyu
+```
+
+插件会在保存位置创建 `Ganyu` 文件夹，保留 `Default`、`Yu` 和它们的子目录。只下载所选目录中的普通文件，跳过符号链接和子模块。每个文件都可以单独暂停、继续或重试。只要一个文件时，把 GitHub 的 `/blob/` 文件地址粘贴到 `dm ` 后面即可。
+
+每次最多添加 1000 个文件。遇到 GitHub 接口限流或仓库清单被截断，插件会改为逐个读取公开目录，最多读取 1000 个目录。清单不完整或下载列表空间不足时，这一批不会开始下载。可以改选较小的子目录，或先清理已完成的记录。
+
+公开仓库无需令牌。开始下载后，插件向 `api.github.com` 请求仓库文件清单，必要时向 `github.com` 请求目录及子目录的清单，文件从 `raw.githubusercontent.com` 下载。可在插件设置中填写 GitHub 访问令牌提高接口限额。令牌只发往 `api.github.com`，不会写入任务记录。
 
 ## 安装和使用
 
@@ -23,7 +35,7 @@
 - **查找文件**　在浮窗或 `dm` 任务窗口点「下载历史」，输入文件名筛选已完成的下载。点「打开所在目录」可在资源管理器中选中文件。
 - **控制队列**　默认同时下载两个文件，可设为 1–4 个。每个文件的连接上限可选 1、2、4、8、16、32，默认 32。浮窗的「连接」显示当前请求数。关闭窗口后继续下载。
 - **键盘操作**　在 `dm ` 的搜索结果里选择任务，按回车暂停、继续、重试或定位。Win顺 退出后，未完成任务会在下次启动时显示为暂停，点「全部继续」可恢复。
-- **清理记录**　最多保留 100 条任务。清除完成记录会保留下载的文件。在任务窗口移除未完成任务时，先暂停，再确认删除该任务的临时文件。卸载前建议先处理未完成任务。
+- **清理记录**　下载列表最多容纳 2000 条任务。清除完成记录会保留下载的文件。在任务窗口移除未完成任务时，先暂停，再确认删除该任务的临时文件。卸载前建议先处理未完成任务。
 
 ## 网络代理
 
@@ -58,7 +70,7 @@
 
 ## 续传和故障处理
 
-手动任务仅支持 HTTP 和 HTTPS 文件直链。需要登录的链接可能返回登录页。请只下载你信任的内容，带访问令牌的链接建议在任务窗口内粘贴，避免进入搜索历史。连接失败时确认插件已开启、端口 41688 没被其他程序占用，点「连接浏览器」重试。
+手动任务支持 HTTP 和 HTTPS 文件直链以及 GitHub 公开目录和文件链接。需要登录的链接可能返回登录页。请只下载你信任的内容，带访问令牌的链接建议在任务窗口内粘贴，避免进入搜索历史。连接失败时确认插件已开启、端口 41688 没被其他程序占用，点「连接浏览器」重试。
 
 支持字节范围且提供强 ETag 或 Last-Modified 的服务器可分段下载。小文件会减少连接数。续传会核对文件版本、长度及每段范围。文件版本变化、服务器忽略 Range 或无法确认版本时，从头以新内容下载。没有文件长度时只显示已收字节和速度。
 
@@ -78,7 +90,7 @@
 
 ## 源码、构建和验证
 
-社区版 1.9.1 对应源码标签 [v1.9.1](https://github.com/csdjk/WinShun-Download/tree/v1.9.1)，内含扩展 1.3.1；1.9.2 在 1.9.1 基础上新增 GitHub 文件夹下载。采用 MIT 许可证，详见 [LICENSE](LICENSE) 和 [第三方组件说明](THIRD-PARTY.md)。
+下载管理 1.9.3 对应源码标签 [v1.9.3](https://github.com/csdjk/WinShun-Download/tree/v1.9.3)，内含浏览器扩展 1.3.1。采用 MIT 许可证，详见 [LICENSE](LICENSE) 和 [第三方组件说明](THIRD-PARTY.md)。
 
 准备 Windows x64、Visual Studio 2022 的 C++ 桌面开发工具及 Windows SDK、CMake 3.22+、Qt 6.12.0 MSVC 2022 x64（含 Network、Test 与 Schannel）和 Node.js 22.7+。在 x64 Developer PowerShell 中运行，将第一行改为本机的 Qt 安装目录。
 
@@ -86,9 +98,9 @@
 $qt = "C:/Qt/6.12.0/msvc2022_64"
 cmake -S . -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt" -DBUILD_TESTING=ON
 if ($LASTEXITCODE) { throw "Configure failed" }
-cmake --build build --target tst_downloadplugin
+cmake --build build --target tst_downloadplugin tst_github
 if ($LASTEXITCODE) { throw "Build failed" }
-ctest --test-dir build -R "^download_(plugin|connect)$" --output-on-failure
+ctest --test-dir build -R "^download_(plugin|connect|github)$" --output-on-failure
 if ($LASTEXITCODE) { throw "Tests failed" }
 cmake --build build --target pack
 Get-FileHash dist/* -Algorithm SHA256
