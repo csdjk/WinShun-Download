@@ -77,11 +77,11 @@ if(BUILD_TESTING)
     target_link_libraries(tst_downloadplugin PRIVATE Qt6::Network Qt6::Test crypt32 shell32 user32)
     add_dependencies(tst_downloadplugin stage_plugin)
     add_test(NAME download_plugin COMMAND tst_downloadplugin)
-    set_tests_properties(download_plugin PROPERTIES
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME download_connect COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/download-connect.mjs")
     qt_add_executable(tst_github tests/tst_github.cpp src/GitHub.cpp)
     target_include_directories(tst_github PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(tst_github PRIVATE Qt6::Core Qt6::Network Qt6::Test)
     add_test(NAME download_github COMMAND tst_github)
+    set_tests_properties(download_plugin download_github PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()

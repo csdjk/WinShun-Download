@@ -1,10 +1,13 @@
 #pragma once
 
 #include <QByteArray>
+#include <QStringList>
 #include <QUrl>
 #include <QVector>
 
 namespace downloads {
+
+inline constexpr int maxGitHubFiles = 1000;
 
 struct GitHubFolder {
     QString owner;
@@ -32,5 +35,23 @@ bool parseGitHubFolder(const QUrl& url, GitHubFolder& out);
 QUrl gitHubApiUrl(const GitHubFolder& folder);
 QUrl gitHubRawUrl(const GitHubFolder& folder, const QString& repoPath);
 GitHubError parseGitHubTree(const QByteArray& json, const GitHubFolder& folder, QVector<GitHubFile>& files);
+
+// Walk a public GitHub directory one page at a time. Only enqueue files
+// after the last page succeeds. All downloads use the same commit.
+class GitHubDirectoryListing {
+public:
+    explicit GitHubDirectoryListing(const GitHubFolder& folder);
+    QUrl nextUrl() const;
+    GitHubError appendPage(const QByteArray& json);
+    const QVector<GitHubFile>& files() const { return m_files; }
+    const GitHubFolder& folder() const { return m_folder; }
+
+private:
+    GitHubFolder m_folder;
+    QString m_commit;
+    QStringList m_directories;
+    qsizetype m_next = 0;
+    QVector<GitHubFile> m_files;
+};
 
 } // namespace downloads

@@ -121,13 +121,27 @@ void Http::started(bool ok)
     m_timeout.start();
 }
 
-void Http::get(const QUrl& url, const QString& range, const QString& validator, const QString& bearer)
+void Http::get(const QUrl& url, const QString& range, const QString& validator)
 {
     m_url = url;
     m_range = range;
     m_validator = validator;
+    send();
+}
+
+void Http::getJson(const QUrl& url, const QString& bearer)
+{
+    m_url = url;
+    m_json = true;
     m_bearer = bearer;
     send();
+}
+
+bool Http::sendBearer() const
+{
+    // Recheck the destination on every redirect, on both transports.
+    return !m_bearer.isEmpty() && m_url.scheme() == u"https" && m_url.host() == u"api.github.com"
+        && m_url.port(443) == 443 && !m_bearer.contains(u'\r') && !m_bearer.contains(u'\n');
 }
 
 bool Http::redirect(int status)
@@ -169,11 +183,13 @@ void Http::viaProxy()
     req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     req.setRawHeader("User-Agent", "WinShun-Downloads/1.1");
     req.setRawHeader("Accept-Encoding", "identity");
+    if (m_json)
+        req.setRawHeader("Accept", "application/json");
     if (!m_range.isEmpty())
         req.setRawHeader("Range", "bytes=" + m_range.toLatin1());
     if (!m_validator.isEmpty())
         req.setRawHeader("If-Range", m_validator.toLatin1());
-    if (!m_bearer.isEmpty() && m_url.host().compare(u"api.github.com"_s, Qt::CaseInsensitive) == 0)
+    if (sendBearer())
         req.setRawHeader("Authorization", "Bearer " + m_bearer.toLatin1());
     m_timeout.start();
     auto* reply = m_reply = manager->get(req);
@@ -256,12 +272,13 @@ void Http::send()
     }
     m_context = context;
     QString fields = u"Accept-Encoding: identity\r\n"_s;
+    if (m_json)
+        fields += u"Accept: application/json\r\n"_s;
     if (!range.isEmpty())
         fields += u"Range: bytes="_s + range + u"\r\n"_s;
     if (!validator.isEmpty())
         fields += u"If-Range: "_s + validator + u"\r\n"_s;
-    if (!m_bearer.isEmpty() && host.compare(u"api.github.com"_s, Qt::CaseInsensitive) == 0
-        && !m_bearer.contains(u'\r') && !m_bearer.contains(u'\n'))
+    if (sendBearer())
         fields += u"Authorization: Bearer "_s + m_bearer + u"\r\n"_s;
     started(WinHttpSendRequest(m_request, qUtf16Printable(fields), static_cast<DWORD>(fields.size()), nullptr, 0, 0, value));
 }

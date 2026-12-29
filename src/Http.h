@@ -16,7 +16,8 @@ class Http final : public QObject {
 public:
     explicit Http(QObject* parent, const Proxy& proxy = Proxy::current);
     ~Http() override;
-    void get(const QUrl& url, const QString& range, const QString& validator = {}, const QString& bearer = {});
+    void get(const QUrl& url, const QString& range, const QString& validator = {});
+    void getJson(const QUrl& url, const QString& bearer = {});
     void cancel();
     QString routeName(bool zh) const;
     QString header(unsigned long field) const;
@@ -31,9 +32,11 @@ private:
     void send();
     void viaProxy();
     bool redirect(int status);
+    bool sendBearer() const;
     Proxy m_proxy;
     QUrl m_url;
     QString m_range, m_validator, m_bearer;
+    bool m_json = false;
     QNetworkReply* m_reply = nullptr;
     int m_redirects = 0;
     unsigned m_generation = 0;

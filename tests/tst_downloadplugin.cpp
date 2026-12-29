@@ -436,6 +436,35 @@ private slots:
         QVERIFY(requests.isEmpty());
     }
 
+    void githubFolderQuery()
+    {
+        const auto manifest = QJsonDocument::fromJson(read(package + u"/plugin.json"_s)).object();
+        const auto command = manifest.value(u"commands"_s).toArray().first().toObject();
+        const auto trigger = command.value(u"triggers"_s).toArray().first().toObject();
+        const QRegularExpression regex(trigger.value(u"regex"_s).toString());
+        const auto url = u"https://github.com/zeroruka/GI-Assets/tree/main/Models/Characters/Ganyu"_s;
+        QVERIFY(url.size() <= trigger.value(u"maxLength"_s).toInt());
+        QVERIFY(regex.match(url).hasMatch());
+        QVERIFY(!regex.match(u"https://github.com.example.com/a/b/tree/main/x"_s).hasMatch());
+        QVERIFY(!regex.match(u"https://github.com/a/b/blob/main/file.txt"_s).hasMatch());
+        const auto direct = [&](const QString& text) {
+            return call(u"query"_s, {{u"trigger"_s, u"regex"_s}, {u"text"_s, text}}).value(u"items"_s).toArray();
+        };
+        const auto result = direct(url + u"?tab=items#preview"_s);
+        QCOMPARE(result.size(), 1);
+        const auto item = result.first().toObject();
+        QCOMPARE(item.value(u"id"_s).toString(), u"add"_s);
+        const auto enter = item.value(u"actions"_s).toArray().first().toObject();
+        QCOMPARE(enter.value(u"id"_s).toString(), u"add"_s);
+        QCOMPARE(enter.value(u"title"_s).toString(), u"Download"_s);
+        QCOMPARE(item.value(u"title"_s).toString(), u"Download GitHub folder GI-Assets/Models/Characters/Ganyu"_s);
+        QCOMPARE(item.value(u"subtitle"_s).toString(), QDir::toNativeSeparators(path(u"Ganyu"_s)));
+        QCOMPARE(query(url).first(), result.first());
+        QVERIFY(direct(url + u"/%2e%2e/file"_s).isEmpty());
+        QVERIFY(direct(link).isEmpty());
+        QVERIFY(!QFileInfo::exists(path(u"downloads.dat"_s)));
+    }
+
     void queryAndWindow()
     {
         QCOMPARE(query().size(), 1);
@@ -1049,6 +1078,21 @@ private slots:
         for (const auto& request : requests)
             resumed |= request.contains("bytes=32768-");
         QCOMPARE(resumed, !replace);
+    }
+
+    void largeQueueSurvivesRestart()
+    {
+        hold = true;
+        for (int i = 0; i < 105; ++i)
+            action(u"add"_s, link + u"item-%1.bin"_s.arg(i));
+        QTRY_COMPARE(ranged, 4);
+        QCOMPARE(query().size(), 106); // Manager plus every file, including those past the old cap.
+        stop();
+        start();
+        const auto restored = query();
+        QCOMPARE(restored.size(), 106);
+        QCOMPARE(restored.last().toObject().value(u"title"_s).toString(), u"item-104.bin"_s);
+        QVERIFY(restored.last().toObject().value(u"subtitle"_s).toString().startsWith(u"Paused"_s));
     }
 
     void queueAndDiscard()

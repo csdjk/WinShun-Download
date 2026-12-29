@@ -3,7 +3,7 @@
   "manifest": 1,
   "id": "csdjk.download",
   "name": {"zh": "下载管理", "en": "Downloads"},
-  "version": "1.9.2",
+  "version": "1.9.3",
   "description": {"zh": "分段下载、排队和断点续传，支持下载 GitHub 文件夹。自动连接 Chrome 或 Edge 扩展，接管下载、发现网页视频。", "en": "Queue, accelerate and resume downloads, including GitHub folders. Automatically connect the Chrome or Edge extension for downloads and videos."},
   "author": "csdjk",
   "homepage": "https://github.com/csdjk/WinShun-Download",
@@ -14,6 +14,9 @@
   "commands": [{
     "id": "download",
     "keyword": ["dm", "下载"],
+    "triggers": [
+      {"regex": "^(?i:https?://github\\.com)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/tree/[^\\s?#]+(?:[?#]\\S*)?$", "minLength": 26, "maxLength": 4096}
+    ],
     "title": {"zh": "下载管理", "en": "Downloads"},
     "description": {"zh": "打开任务列表，或粘贴链接/GitHub 文件夹地址后按回车下载", "en": "Open the queue, or paste a link / GitHub folder URL and press Enter"},
     "hint": {"zh": "粘贴下载链接或 GitHub 文件夹地址，留空管理任务", "en": "paste a link or GitHub folder URL, blank to manage downloads"},
