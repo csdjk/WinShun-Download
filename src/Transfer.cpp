@@ -157,6 +157,10 @@ bool Transfer::validSegments() const
 QJsonObject Transfer::save() const
 {
     QJsonObject saved {{u"id"_s, id}, {u"folder"_s, folder}, {u"name"_s, name}, {u"total"_s, total}, {u"done"_s, state == Done}};
+    if (!groupId.isEmpty()) {
+        saved.insert(u"groupId"_s, groupId);
+        saved.insert(u"groupRoot"_s, groupRoot);
+    }
     if (state == Done)
         return saved; // finished links (possibly signed) are no longer needed
     saved.insert(u"url"_s, url.toString(QUrl::FullyEncoded));
@@ -183,7 +187,18 @@ Transfer* Transfer::restore(const QJsonObject& saved, QObject* parent)
     const bool done = saved.value(u"done"_s).toBool();
     if ((!done && link.isEmpty()) || !QDir::isAbsolutePath(dir) || QUuid(key).isNull() || QUuid(key).toString(QUuid::WithoutBraces) != key)
         return nullptr;
+    const auto groupId = saved.value(u"groupId"_s).toString();
+    const auto groupRoot = saved.value(u"groupRoot"_s).toString();
+    if (saved.contains(u"groupId"_s) || saved.contains(u"groupRoot"_s)) {
+        const auto relative = QDir(groupRoot).relativeFilePath(dir);
+        if (QUuid(groupId).isNull() || QUuid(groupId).toString(QUuid::WithoutBraces) != groupId
+            || !QDir::isAbsolutePath(groupRoot) || QDir(groupRoot).isRoot()
+            || QDir::isAbsolutePath(relative) || relative == u".." || relative.startsWith(u"../"))
+            return nullptr;
+    }
     auto* job = new Transfer(link, dir, parent);
+    job->groupId = groupId;
+    job->groupRoot = groupRoot;
     job->state = done ? Done : Paused;
     job->id = key;
     job->name = safeName(saved.value(u"name"_s).toString());

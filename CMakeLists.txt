@@ -31,7 +31,7 @@ target_link_libraries(WinShunBrowser PRIVATE crypt32)
 set_target_properties(WinShunBrowser PROPERTIES AUTOMOC OFF MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 qt_add_executable(WinShunDownload
-    src/main.cpp src/Proxy.cpp src/Http.cpp src/Transfer.cpp src/GitHub.cpp src/ProgressPopup.cpp
+    src/main.cpp src/Proxy.cpp src/Http.cpp src/Transfer.cpp src/DownloadTask.cpp src/GitHub.cpp src/ProgressPopup.cpp
     src/DownloadTray.cpp src/BrowserBridge.cpp src/BrowserSetup.cpp src/Protocol.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/download.rc")
 target_include_directories(WinShunDownload PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

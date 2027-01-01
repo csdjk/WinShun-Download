@@ -1,6 +1,7 @@
 #include "BrowserBridge.h"
 #include "BrowserSetup.h"
 #include "DownloadTray.h"
+#include "DownloadTask.h"
 #include "ProgressPopup.h"
 #include "Transfer.h"
 #include "Http.h"
@@ -17,6 +18,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
+#include <QUuid>
 #include <windows.h>
 #include <dpapi.h>
 
@@ -96,7 +98,7 @@ public:
         };
         clock.start();
         popupTimer.setSingleShot(true);
-        connect(&popupTimer, &QTimer::timeout, this, &Manager::refreshPopup);
+        connect(&popupTimer, &QTimer::timeout, this, [this] { refreshPopup(downloadTasks(jobs)); });
         settings = params.value(u"settings"_s).toObject();
         const auto dir = params.value(u"dataDir"_s).toString();
         if (QDir::isAbsolutePath(dir) && QDir().mkpath(dir))
@@ -149,24 +151,30 @@ public:
 
     void update()
     {
+        const auto tasks = downloadTasks(jobs);
+        sampleFolders(tasks);
         int running = 0, waiting = 0, failed = 0, done = 0;
         qint64 speed = 0;
         double fractions = 0;
-        bool unknown = false;
-        for (auto* job : std::as_const(jobs)) {
-            if (job->state == Transfer::Running) {
+        bool unknown = false, canResume = false;
+        const DownloadTask* opened = nullptr;
+        for (const auto& task : tasks) {
+            if (task.id() == detailsId)
+                opened = &task;
+            canResume |= task.paused > 0;
+            if (task.running) {
                 ++running;
-                speed += job->speed;
-                if (job->total > 0)
-                    fractions += double(job->received) / double(job->total);
+                speed += taskSpeed(task);
+                if (task.progress() >= 0)
+                    fractions += task.progress();
                 else
                     unknown = true;
             }
-            waiting += job->state == Transfer::Queued;
-            failed += job->state == Transfer::Failed;
-            done += job->state == Transfer::Done;
+            waiting += task.state() == Transfer::Queued;
+            failed += task.state() == Transfer::Failed;
+            done += task.state() == Transfer::Done;
         }
-        const int paused = int(jobs.size()) - running - waiting - done - failed;
+        const int paused = int(tasks.size()) - running - waiting - done - failed;
         const QString summary = running
             ? (zh ? u"%1 个下载中 · %2/s · %3 个等待"_s : u"%1 active · %2/s · %3 queued"_s).arg(running).arg(bytes(speed)).arg(waiting)
             : (zh ? u"%1 个已完成 · %2 个已暂停 · %3 个失败"_s : u"%1 complete · %2 paused · %3 failed"_s).arg(done).arg(paused).arg(failed);
@@ -192,9 +200,15 @@ public:
             tick.start(1000);
         if (!running)
             tick.stop();
-        refreshPopup();
+        refreshPopup(tasks);
+        if (!detailsId.isEmpty()) {
+            if (opened)
+                updateDetails(*opened);
+            else
+                closeDetails();
+        }
         if (historyOpen) {
-            const auto completed = rows(true);
+            const auto completed = rows(tasks, true);
             if (completed != lastHistory) {
                 lastHistory = completed;
                 rpc.tool(u"ui_update"_s, {{u"id"_s, u"history"_s}, {u"patch"_s, Object {
@@ -204,12 +218,12 @@ public:
         if (!visible)
             return;
         Object patch {
-            {u"jobs"_s, Object {{u"items"_s, rows()}}},
+            {u"jobs"_s, Object {{u"items"_s, rows(tasks)}}},
             {u"summary"_s, Object {{u"text"_s, status}}},
             {u"bar"_s, Object {{u"value"_s, progress}, {u"visible"_s, running > 0}}},
             {u"showPopup"_s, Object {{u"disabled"_s, !popupHidden}}},
             {u"pauseAll"_s, Object {{u"disabled"_s, !running && !waiting}}},
-            {u"resumeAll"_s, Object {{u"disabled"_s, !paused}}},
+            {u"resumeAll"_s, Object {{u"disabled"_s, !canResume}}},
             {u"clear"_s, Object {{u"disabled"_s, !done}}}
         };
         rpc.tool(u"ui_update"_s, {{u"id"_s, u"main"_s}, {u"patch"_s, patch}});
@@ -246,13 +260,20 @@ private:
             readable = storageOk = false;
             return;
         }
+        QHash<QString, QString> roots;
+        QSet<QString> ids;
         for (const auto item : saved.array()) {
             auto* job = Transfer::restore(item.toObject(), this);
-            if (!job || find(job->id)) {
+            if (!job || ids.contains(job->id) || roots.contains(job->id)
+                || (!job->groupId.isEmpty() && (job->groupId == job->id || ids.contains(job->groupId)
+                    || roots.value(job->groupId, job->groupRoot) != job->groupRoot))) {
                 delete job;
                 readable = storageOk = false;
                 return;
             }
+            ids.insert(job->id);
+            if (!job->groupId.isEmpty())
+                roots.insert(job->groupId, job->groupRoot);
             watch(job);
         }
     }
@@ -271,16 +292,34 @@ private:
         return storageOk;
     }
 
+    DownloadTask folderTask(const QString& id) const
+    {
+        DownloadTask task;
+        if (!id.isEmpty())
+            for (auto* job : jobs)
+                if (job->groupId == id)
+                    task.append(job);
+        return task;
+    }
+
     void watch(Transfer* job)
     {
         jobs.append(job);
         connect(job, &Transfer::changed, this, [this, job] {
-            const bool done = job->state == Transfer::Done;
-            if (!done || !popup.showing(job->id))
+            QTimer::singleShot(0, this, &Manager::schedule);
+            bool done = job->state == Transfer::Done;
+            QString message = done ? job->name : job->name + u" · "_s + job->error;
+            if (!job->groupId.isEmpty()) {
+                const auto task = folderTask(job->groupId);
+                if (task.running || task.waiting || (task.paused && !task.failed))
+                    return;
+                done = !task.failed;
+                message = task.name() + u" · "_s + folderDetail(task, true);
+            }
+            if (!done || !popup.showing(job->taskId()))
                 rpc.notify(u"winshun/notify"_s, {{u"toast"_s, true},
                     {u"title"_s, done ? (zh ? u"下载完成"_s : u"Download complete"_s) : (zh ? u"下载失败"_s : u"Download failed"_s)},
-                    {u"text"_s, done ? job->name : job->name + u" · "_s + job->error}});
-            QTimer::singleShot(0, this, &Manager::schedule);
+                    {u"text"_s, message}});
         });
     }
 
@@ -305,9 +344,9 @@ private:
         if (popupRows.isEmpty()) {
             for (const auto* current : std::as_const(jobs))
                 if (current->state == Transfer::Running || current->state == Transfer::Queued)
-                    popupRows.insert(current->id, {});
+                    popupRows.insert(current->taskId(), {});
         }
-        popupRows.insert(job->id, {});
+        popupRows.insert(job->taskId(), {});
     }
 
     void restorePopup()
@@ -318,7 +357,7 @@ private:
         }
     }
 
-    void refreshPopup()
+    void refreshPopup(const QList<DownloadTask>& tasks)
     {
         using Popup = ProgressPopup;
         Popup::Model m;
@@ -327,14 +366,14 @@ private:
         int active = 0, waiting = 0, paused = 0;
         qint64 speed = 0;
         qint64 received = 0;
-        double total = 0;
+        double fractions = 0;
         bool unknown = false;
-        for (const auto* job : std::as_const(jobs)) {
-            auto it = popupRows.find(job->id);
+        for (const auto& task : tasks) {
+            auto it = popupRows.find(task.id());
             if (it == popupRows.end())
                 continue;
-            const bool done = job->state == Transfer::Done;
-            const bool failed = job->state == Transfer::Failed;
+            const bool done = task.state() == Transfer::Done;
+            const bool failed = task.state() == Transfer::Failed;
             if (done || failed) {
                 if (!it->dismiss)
                     it->dismiss = now + (done ? 3000 : 7000);
@@ -343,15 +382,13 @@ private:
                     continue;
                 }
             } else {
-                active += job->state == Transfer::Running;
-                waiting += job->state == Transfer::Queued;
-                paused += job->state == Transfer::Paused;
-                if (job->state == Transfer::Running)
-                    speed += job->speed;
-                const auto size = job->total > 0 ? job->total : job->browserSize;
-                unknown |= size <= 0;
-                total += double(std::max<qint64>(0, size));
-                received += job->received;
+                active += task.state() == Transfer::Running;
+                waiting += task.state() == Transfer::Queued;
+                paused += task.state() == Transfer::Paused;
+                speed += taskSpeed(task);
+                unknown |= task.progress() < 0;
+                fractions += task.progress();
+                received += task.received;
             }
             if (popupHidden)
                 continue;
@@ -361,24 +398,26 @@ private:
                 if (deadline && (!next || deadline < next))
                     next = deadline;
             Popup::Row row;
-            row.id = job->id;
-            row.name = job->name;
-            row.status = label(*job);
-            row.detail = detail(*job, true);
-            if (done)
-                row.progress = 1;
-            else if (job->total > 0)
-                row.progress = double(job->received) / double(job->total);
-            const auto action = done ? Popup::Reveal : failed || job->state == Transfer::Paused ? Popup::Resume : Popup::Pause;
-            row.primary = {action, primary(*job).value(u"text"_s).toString(), job->id};
+            row.id = task.id();
+            row.folder = task.isFolder();
+            row.name = task.name();
+            row.status = row.folder ? folderLabel(task) : label(*task.files.first());
+            row.detail = row.folder ? folderDetail(task, true) : detail(*task.files.first(), true);
+            row.progress = task.progress();
+            const auto action = done ? (row.folder ? Popup::Reveal : Popup::Open)
+                : failed || task.state() == Transfer::Paused ? Popup::Resume : Popup::Pause;
+            row.primary = {action, taskControl(task).value(u"text"_s).toString(), task.id()};
+            if (done && !row.folder)
+                row.auxiliary = {Popup::Reveal, revealFileAction().value(u"text"_s).toString(), task.id()};
             if (!done) {
                 row.cancel = it->confirm
-                    ? Popup::Button {Popup::Confirm, zh ? u"确认取消"_s : u"Confirm"_s, job->id}
-                    : Popup::Button {Popup::Cancel, zh ? u"取消"_s : u"Cancel"_s, job->id};
+                    ? Popup::Button {Popup::Confirm, zh ? u"确认取消"_s : u"Confirm"_s, task.id()}
+                    : Popup::Button {Popup::Cancel, zh ? u"取消"_s : u"Cancel"_s, task.id()};
             }
             m.rows.append(std::move(row));
         }
         const int unfinished = active + waiting + paused;
+        m.details = zh ? u"详情"_s : u"Details"_s;
         m.history = zh ? u"下载历史"_s : u"History"_s;
         if (unfinished) {
             QStringList counts;
@@ -389,7 +428,7 @@ private:
             if (paused)
                 counts << (zh ? u"%1 个已暂停"_s : u"%1 paused"_s).arg(paused);
             const QString progress = unknown ? bytes(received)
-                : QString::number(std::min(100., 100. * double(received) / total), 'f', 1) + u'%';
+                : QString::number(std::min(100., 100. * fractions / unfinished), 'f', 1) + u'%';
             const auto tip = title() + u" · "_s + counts.join(u" · "_s)
                 + u"\n"_s + progress + u" · "_s + bytes(speed) + u"/s"_s;
             const bool resume = !active && !waiting;
@@ -432,39 +471,49 @@ private:
             return showHistory();
         if (action == Popup::PauseAll || action == Popup::ResumeAll) {
             for (auto* job : std::as_const(jobs)) {
-                if (!popupRows.contains(job->id))
+                if (!popupRows.contains(job->taskId()))
                     continue;
                 if (action == Popup::PauseAll && (job->state == Transfer::Running || job->state == Transfer::Queued))
                     job->pause();
                 if (action == Popup::ResumeAll && job->state == Transfer::Paused)
                     job->state = Transfer::Queued;
-                popupRows[job->id].confirm = 0;
+                popupRows[job->taskId()].confirm = 0;
             }
             return schedule();
         }
-        auto* job = find(id);
-        if (!job || !popupRows.contains(id))
+        if (!popupRows.contains(id))
             return;
+        if (action == Popup::Details)
+            return operateTask(id, u"details"_s);
         if (action == Popup::Reveal)
-            return operate(job, u"reveal"_s);
-        if (job->state == Transfer::Done)
-            return;
+            return operateTask(id, u"reveal"_s);
+        if (action == Popup::Open)
+            return operateTask(id, u"open"_s);
         auto& confirm = popupRows[id].confirm;
         if (action == Popup::Pause || action == Popup::Resume) {
             confirm = 0;
-            return operate(job, action == Popup::Pause ? u"pause"_s : u"resume"_s);
+            return operateTask(id, action == Popup::Pause ? u"pause"_s : u"resume"_s);
         }
         const auto now = clock.elapsed();
         if (action == Popup::Cancel) {
             confirm = now + 4000;
-            return refreshPopup();
+            return refreshPopup(downloadTasks(jobs));
         }
         if (action != Popup::Confirm || confirm <= now || confirm - now > 4000 - int(GetDoubleClickTime()))
             return;
         confirm = 0;
-        if (job->state == Transfer::Running)
-            job->pause();
-        removeJob(job);
+        if (auto* job = find(id)) {
+            if (job->state == Transfer::Done)
+                return;
+            if (job->state == Transfer::Running)
+                job->pause();
+            removeJob(job);
+        } else {
+            const auto task = folderTask(id);
+            if (task.files.isEmpty() || task.state() == Transfer::Done)
+                return;
+            cancelFolder(task);
+        }
         schedule();
     }
 
@@ -706,11 +755,13 @@ private:
                                      : u"Cannot create the destination folder. No downloads were added."_s);
                 directories.insert(target);
             }
-            const bool duplicate = std::any_of(jobs.cbegin(), jobs.cend(), [&](const Transfer* job) {
+            const auto duplicate = std::find_if(jobs.cbegin(), jobs.cend(), [&](const Transfer* job) {
                 return job->url == file.raw && QDir(job->folder) == QDir(target);
             });
-            if (!duplicate)
+            if (duplicate == jobs.cend())
                 additions.emplaceBack(file.raw, target);
+            else if (!(*duplicate)->groupId.isEmpty())
+                return folderIssue(zh ? u"该目录已在下载列表中"_s : u"This folder is already in the queue."_s, false);
         }
         if (additions.isEmpty())
             return folderIssue(zh ? u"这些文件已在下载列表中"_s : u"These files are already in the queue."_s, false);
@@ -719,15 +770,20 @@ private:
 
         // Persist the whole batch before starting even the first transfer.
         const auto first = jobs.size();
-        for (const auto& [url, path] : std::as_const(additions))
-            watch(new Transfer(url, path, this));
+        const auto groupId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto groupRoot = QDir(destination).filePath(root);
+        for (const auto& [url, path] : std::as_const(additions)) {
+            auto* job = new Transfer(url, path, this);
+            job->groupId = groupId;
+            job->groupRoot = groupRoot;
+            watch(job);
+        }
         if (!save()) {
             while (jobs.size() > first)
                 delete jobs.takeLast();
             return folderIssue(zh ? u"无法保存下载任务，请检查插件数据目录"_s : u"Cannot save the queue in the plugin data folder."_s);
         }
-        for (auto i = first; i < jobs.size(); ++i)
-            follow(jobs.at(i));
+        follow(jobs.at(first));
         schedule();
         notice(zh ? u"已添加 %1 个文件"_s.arg(additions.size()) : u"Added %1 file(s)"_s.arg(additions.size()), false);
     }
@@ -773,10 +829,15 @@ private:
         return compact ? text : text + u" · "_s + job.url.host();
     }
 
+    Object revealFileAction() const
+    {
+        return button(u"reveal"_s, zh ? u"打开所在目录"_s : u"Show in folder"_s, u"ph:folder-open"_s);
+    }
+
     Object primary(const Transfer& job) const
     {
         if (job.state == Transfer::Done)
-            return button(u"reveal"_s, zh ? u"打开所在目录"_s : u"Show in folder"_s, u"ph:folder-open"_s);
+            return button(u"open"_s, zh ? u"打开文件"_s : u"Open file"_s, u"ph:arrow-square-out"_s);
         if (job.state == Transfer::Failed)
             return button(u"resume"_s, zh ? u"重试"_s : u"Retry"_s, u"ph:arrow-clockwise"_s);
         if (job.state == Transfer::Paused)
@@ -784,25 +845,135 @@ private:
         return button(u"pause"_s, zh ? u"暂停"_s : u"Pause"_s, u"ph:pause"_s);
     }
 
-    Array rows(bool completedOnly = false) const
+    QString folderLabel(const DownloadTask& task) const
+    {
+        switch (task.state()) {
+        case Transfer::Running: return QString::number(100. * task.progress(), 'f', 1) + u'%';
+        case Transfer::Queued: return zh ? u"等待中"_s : u"Queued"_s;
+        case Transfer::Paused: return zh ? u"已暂停"_s : u"Paused"_s;
+        case Transfer::Failed: return zh ? u"有失败"_s : u"Failed"_s;
+        case Transfer::Done: return zh ? u"已完成"_s : u"Complete"_s;
+        }
+        return {};
+    }
+
+    struct FolderRate {
+        qint64 time, bytes, speed;
+    };
+
+    // Files can finish between ticks. Measure the change for the entire
+    // folder, including files that have already left the active set.
+    void sampleFolders(const QList<DownloadTask>& tasks)
+    {
+        const auto now = clock.elapsed();
+        QHash<QString, FolderRate> next;
+        for (const auto& task : tasks) {
+            if (!task.isFolder() || !task.running)
+                continue;
+            auto rate = folderRates.value(task.id(), {now, task.received, 0});
+            const auto elapsed = now - rate.time;
+            if (elapsed >= 1000 || task.received < rate.bytes) {
+                const auto delta = task.received - rate.bytes;
+                rate = {now, task.received, elapsed > 0 && delta > 0 ? qint64(double(delta) * 1000. / elapsed) : 0};
+            }
+            next.insert(task.id(), rate);
+        }
+        folderRates.swap(next);
+    }
+
+    qint64 taskSpeed(const DownloadTask& task) const
+    {
+        const auto rate = folderRates.constFind(task.id());
+        return rate == folderRates.cend() ? task.speed : rate->speed;
+    }
+
+    QString folderDetail(const DownloadTask& task, bool compact = false) const
+    {
+        QStringList parts;
+        if (task.state() == Transfer::Done)
+            parts << (zh ? u"%1 个文件"_s : u"%1 files"_s).arg(task.files.size());
+        else
+            parts << (zh ? u"已完成 %1/%2 个文件"_s : u"%1/%2 files complete"_s).arg(task.done).arg(task.files.size());
+        if (task.failed)
+            parts << (zh ? u"%1 个失败"_s : u"%1 failed"_s).arg(task.failed);
+        if (task.paused && (task.running || task.waiting))
+            parts << (zh ? u"%1 个暂停"_s : u"%1 paused"_s).arg(task.paused);
+        if (task.running && taskSpeed(task) > 0)
+            parts << bytes(taskSpeed(task)) + u"/s"_s;
+        else
+            parts << bytes(task.received);
+        if (!compact && task.state() == Transfer::Done)
+            parts << QDir::toNativeSeparators(task.files.first()->groupRoot);
+        return parts.join(u" · "_s);
+    }
+
+    Object taskControl(const DownloadTask& task) const
+    {
+        if (!task.isFolder())
+            return primary(*task.files.first());
+        if (task.state() == Transfer::Done)
+            return button(u"reveal"_s, zh ? u"打开目录"_s : u"Open folder"_s, u"ph:folder-open"_s);
+        if (task.running || task.waiting)
+            return button(u"pause"_s, zh ? u"暂停"_s : u"Pause"_s, u"ph:pause"_s);
+        if (task.paused)
+            return button(u"resume"_s, zh ? u"继续"_s : u"Resume"_s, u"ph:play"_s);
+        return button(u"resume"_s, zh ? u"重试"_s : u"Retry"_s, u"ph:arrow-clockwise"_s);
+    }
+
+    Object detailsAction() const
+    {
+        return button(u"details"_s, zh ? u"详情"_s : u"Details"_s, u"ph:list"_s);
+    }
+
+    Object removeAction(const QString& id, bool done) const
+    {
+        const bool confirm = removing == id;
+        return {{u"id"_s, confirm ? u"confirm"_s : u"remove"_s}, {u"icon"_s, u"ph:trash"_s}, {u"danger"_s, confirm},
+            {u"text"_s, confirm ? (zh ? u"确认移除"_s : u"Confirm"_s) : QString()},
+            {u"tooltip"_s, done ? (zh ? u"移除记录，保留文件"_s : u"Forget, keeping files"_s)
+                                : (zh ? u"取消下载，保留已完成的文件"_s : u"Cancel and keep completed files"_s)}};
+    }
+
+    static QString tone(Transfer::State state)
+    {
+        return state == Transfer::Failed ? u"error"_s : state == Transfer::Done ? u"ok"_s
+            : state == Transfer::Running ? u"accent"_s : u"muted"_s;
+    }
+
+    Object fileRow(const Transfer& job, bool history = false) const
+    {
+        const bool done = job.state == Transfer::Done;
+        Array actions {primary(job)};
+        if (done)
+            actions.append(revealFileAction());
+        if (!history && job.state != Transfer::Running && (!done || job.groupId.isEmpty()))
+            actions.append(removeAction(job.id, done));
+        QString name = job.name;
+        if (!job.groupId.isEmpty())
+            name = QDir(job.groupRoot).relativeFilePath(QDir(job.folder).filePath(job.name));
+        return {{u"id"_s, job.id}, {u"title"_s, name},
+            {u"subtitle"_s, done && !job.groupId.isEmpty() ? bytes(job.received) : detail(job)},
+            {u"badge"_s, history ? QString() : label(job)}, {u"badgeTone"_s, tone(job.state)},
+            {u"icon"_s, done ? u"ph:check-circle"_s : u"ph:download-simple"_s}, {u"actions"_s, actions}};
+    }
+
+    Array rows(const QList<DownloadTask>& tasks, bool history = false) const
     {
         Array list;
-        for (const auto* job : jobs) {
-            if (completedOnly && job->state != Transfer::Done)
+        for (const auto& task : tasks) {
+            const bool done = task.state() == Transfer::Done;
+            if (history && !done)
                 continue;
-            Array actions {primary(*job)};
-            if (!completedOnly && job->state != Transfer::Running) {
-                const bool confirm = removing == job->id;
-                actions.append(Object {{u"id"_s, confirm ? u"confirm"_s : u"remove"_s},
-                    {u"icon"_s, u"ph:trash"_s}, {u"danger"_s, confirm},
-                    {u"text"_s, confirm ? (zh ? u"确认移除"_s : u"Confirm"_s) : QString()},
-                    {u"tooltip"_s, job->state == Transfer::Done ? (zh ? u"移除记录，保留文件"_s : u"Forget, keeping file"_s)
-                        : (zh ? u"移除任务及临时文件"_s : u"Remove task and partial file"_s)}});
+            if (!task.isFolder()) {
+                list.append(fileRow(*task.files.first(), history));
+                continue;
             }
-            list.insert(completedOnly ? 0 : list.size(), Object {{u"id"_s, job->id}, {u"title"_s, job->name}, {u"subtitle"_s, detail(*job)},
-                {u"badge"_s, completedOnly ? QString() : label(*job)}, {u"badgeTone"_s, job->state == Transfer::Failed ? u"error"_s
-                    : job->state == Transfer::Done ? u"ok"_s : job->state == Transfer::Running ? u"accent"_s : u"muted"_s},
-                {u"icon"_s, job->state == Transfer::Done ? u"ph:check-circle"_s : u"ph:download-simple"_s}, {u"actions"_s, actions}});
+            Array actions {detailsAction(), taskControl(task)};
+            if (!history)
+                actions.append(removeAction(task.id(), done));
+            list.append(Object {{u"id"_s, task.id()}, {u"title"_s, task.name()}, {u"subtitle"_s, folderDetail(task)},
+                {u"badge"_s, history ? QString() : folderLabel(task)}, {u"badgeTone"_s, tone(task.state())},
+                {u"icon"_s, u"ph:folder"_s}, {u"actions"_s, actions}});
         }
         return list;
     }
@@ -969,16 +1140,134 @@ private:
         notice(zh ? u"代理设置已保存，新建和继续下载的任务将使用新设置"_s : u"Proxy saved for new and resumed downloads"_s, false);
     }
 
+    Object detailsContent(const DownloadTask& task) const
+    {
+        Array files;
+        for (const auto* job : task.files)
+            files.append(fileRow(*job));
+        const auto control = taskControl(task);
+        const bool done = task.state() == Transfer::Done;
+        const auto summary = folderLabel(task) + u" · "_s + folderDetail(task, true);
+        const bool confirm = removing == task.id();
+        return {
+            {u"summary"_s, Object {{u"text"_s, summary}}},
+            {u"progress"_s, Object {{u"value"_s, task.progress()},
+                {u"tone"_s, done ? u"ok"_s : task.failed ? u"warn"_s : u"busy"_s}}},
+            {u"files"_s, Object {{u"items"_s, files}}},
+            {u"toggle"_s, Object {{u"text"_s, control.value(u"text"_s)}, {u"icon"_s, control.value(u"icon"_s)}, {u"visible"_s, !done}}},
+            {u"cancel"_s, Object {{u"visible"_s, !done && !confirm}}},
+            {u"confirmCancel"_s, Object {{u"visible"_s, !done && confirm}}}
+        };
+    }
+
+    void showDetails(const DownloadTask& task)
+    {
+        if (!hostUi)
+            return notice(zh ? u"当前宿主不支持下载窗口"_s : u"The host does not support download windows."_s);
+        const auto id = task.id();
+        if (detailsId == id) {
+            rpc.tool(u"ui_update"_s, {{u"id"_s, u"details"_s}, {u"activate"_s, true}});
+            return;
+        }
+        detailsId = id;
+        lastDetails = detailsContent(task);
+        const auto node = [&](const QString& key, const QString& type, Object fields = {}) {
+            auto item = lastDetails.value(key).toObject();
+            item.insert(u"id"_s, key);
+            item.insert(u"type"_s, type);
+            for (auto it = fields.cbegin(); it != fields.cend(); ++it)
+                item.insert(it.key(), it.value());
+            return item;
+        };
+        const Array body {
+            node(u"summary"_s, u"text"_s, {{u"variant"_s, u"title"_s}}),
+            node(u"progress"_s, u"progress"_s),
+            node(u"files"_s, u"list"_s, {{u"fill"_s, true}, {u"searchable"_s, true},
+                {u"searchPlaceholder"_s, zh ? u"搜索文件名或子目录"_s : u"Search files or subfolders"_s}})
+        };
+        const Array actions {
+            button(u"reveal"_s, zh ? u"打开目录"_s : u"Open folder"_s, u"ph:folder-open"_s),
+            node(u"toggle"_s, u"button"_s),
+            node(u"cancel"_s, u"button"_s, {{u"text"_s, zh ? u"取消下载"_s : u"Cancel"_s}, {u"icon"_s, u"ph:x"_s}}),
+            node(u"confirmCancel"_s, u"button"_s, {{u"text"_s, zh ? u"确认取消"_s : u"Confirm cancel"_s},
+                {u"icon"_s, u"ph:x"_s}, {u"variant"_s, u"danger"_s}})
+        };
+        rpc.tool(u"ui_open"_s, {{u"id"_s, u"details"_s}, {u"title"_s, task.name()},
+            {u"icon"_s, u"ph:folder"_s}, {u"width"_s, 824}, {u"height"_s, 556},
+            {u"minWidth"_s, 540}, {u"minHeight"_s, 340}, {u"scrollable"_s, false},
+            {u"body"_s, body}, {u"footer"_s, Object {{u"actions"_s, actions}}}},
+            [this, id](const QJsonValue&, const QString& error) {
+                if (!error.isEmpty() && detailsId == id) {
+                    detailsId.clear();
+                    lastDetails = {};
+                    folderIssue(error);
+                }
+            });
+    }
+
+    void updateDetails(const DownloadTask& task)
+    {
+        const auto content = detailsContent(task);
+        Object patch;
+        for (auto it = content.cbegin(); it != content.cend(); ++it)
+            if (lastDetails.value(it.key()) != it.value())
+                patch.insert(it.key(), it.value());
+        if (!patch.isEmpty()) {
+            lastDetails = content;
+            rpc.tool(u"ui_update"_s, {{u"id"_s, u"details"_s}, {u"patch"_s, patch}});
+        }
+    }
+
+    void closeDetails()
+    {
+        detailsId.clear();
+        lastDetails = {};
+        rpc.tool(u"ui_close"_s, {{u"id"_s, u"details"_s}});
+    }
+
+    void detailsEvent(const Object& p)
+    {
+        const auto type = p.value(u"type"_s).toString();
+        const auto id = p.value(u"id"_s).toString();
+        if (type == u"close") {
+            detailsId.clear();
+            lastDetails = {};
+            removing.clear();
+            return update();
+        }
+        if (detailsId.isEmpty())
+            return;
+        if (type == u"click") {
+            const auto task = folderTask(detailsId);
+            if (task.files.isEmpty())
+                return;
+            if (id == u"reveal")
+                return operateTask(detailsId, id);
+            if (task.state() == Transfer::Done)
+                return;
+            if (id == u"toggle")
+                return operateTask(detailsId, taskControl(task).value(u"id"_s).toString());
+            if (id == u"cancel")
+                return operateTask(detailsId, u"remove"_s);
+            if (id == u"confirmCancel" && removing == detailsId)
+                return operateTask(detailsId, u"confirm"_s);
+        } else if (type == u"activate" || type == u"itemAction" || type == u"rowAction") {
+            auto* job = find(p.value(u"item"_s).toObject().value(u"id"_s).toString());
+            if (job && job->groupId == detailsId)
+                operate(job, type == u"activate" ? primary(*job).value(u"id"_s).toString() : p.value(u"action"_s).toString());
+        }
+    }
+
     void showHistory()
     {
         if (historyOpen) {
             rpc.tool(u"ui_update"_s, {{u"id"_s, u"history"_s}, {u"activate"_s, true}});
             return;
         }
-        lastHistory = rows(true);
+        lastHistory = rows(downloadTasks(jobs), true);
         historyOpen = true;
         const Object list {{u"type"_s, u"list"_s}, {u"id"_s, u"completed"_s}, {u"fill"_s, true},
-            {u"searchable"_s, true}, {u"searchPlaceholder"_s, zh ? u"搜索文件名"_s : u"Search filenames"_s},
+            {u"searchable"_s, true}, {u"searchPlaceholder"_s, zh ? u"搜索文件或文件夹"_s : u"Search files or folders"_s},
             {u"emptyText"_s, zh ? u"暂无下载记录"_s : u"No downloads yet"_s}, {u"items"_s, lastHistory}};
         rpc.tool(u"ui_open"_s, {{u"id"_s, u"history"_s}, {u"title"_s, zh ? u"下载历史"_s : u"Download history"_s},
             {u"icon"_s, u"ph:clock-counter-clockwise"_s}, {u"width"_s, 660}, {u"height"_s, 480},
@@ -1003,7 +1292,7 @@ private:
         }
         const Array addRow {
             Object {{u"type"_s, u"input"_s}, {u"id"_s, u"url"_s}, {u"fill"_s, true}, {u"clearable"_s, true}, {u"maxLength"_s, 8192},
-                {u"placeholder"_s, zh ? u"粘贴下载链接或 GitHub 文件夹链接"_s : u"Paste a download link or GitHub folder URL"_s}},
+                {u"placeholder"_s, zh ? u"粘贴文件或 GitHub 目录链接，回车下载"_s : u"Paste a file or GitHub folder URL and press Enter"_s}},
             button(u"add"_s, zh ? u"开始下载"_s : u"Download"_s, u"ph:download-simple"_s, true)};
         auto restore = button(u"showPopup"_s, zh ? u"显示浮窗"_s : u"Show popup"_s, u"ph:picture-in-picture"_s);
         restore.insert(u"disabled"_s, !popupHidden);
@@ -1017,7 +1306,7 @@ private:
                 button(u"history"_s, zh ? u"下载历史"_s : u"Download history"_s, u"ph:clock-counter-clockwise"_s),
                 button(u"setup"_s, zh ? u"连接浏览器"_s : u"Connect browser"_s, u"ph:globe"_s)}}},
             Object {{u"type"_s, u"progress"_s}, {u"id"_s, u"bar"_s}, {u"tone"_s, u"busy"_s}, {u"visible"_s, false}},
-            Object {{u"type"_s, u"list"_s}, {u"id"_s, u"jobs"_s}, {u"fill"_s, true}, {u"items"_s, rows()},
+            Object {{u"type"_s, u"list"_s}, {u"id"_s, u"jobs"_s}, {u"fill"_s, true}, {u"items"_s, rows(downloadTasks(jobs))},
                 {u"emptyText"_s, zh ? u"暂无任务，粘贴链接后按回车开始下载"_s : u"No tasks. Paste a link and press Enter to start."_s}}};
         const Array buttons {
             button(u"proxy"_s, zh ? u"网络代理"_s : u"Network proxy"_s, u"ph:globe"_s),
@@ -1038,13 +1327,119 @@ private:
             });
     }
 
+    void cancelFolder(const DownloadTask& task)
+    {
+        const auto id = task.id();
+        // Pause the complete batch first. The scheduler must not start the
+        // next child while other partial files are being discarded.
+        for (auto* job : task.files)
+            if (job->state == Transfer::Running || job->state == Transfer::Queued)
+                job->pause();
+        int kept = 0;
+        jobs.removeIf([&](Transfer* job) {
+            if (job->groupId != id)
+                return false;
+            if (!job->discard()) {
+                ++kept;
+                return false;
+            }
+            delete job;
+            return true;
+        });
+        if (kept) {
+            const auto message = (zh ? u"%1 个临时文件已变化或被占用，对应任务已保留"_s
+                                     : u"Kept %1 tasks because their partial files changed or are in use."_s).arg(kept);
+            if (detailsId == id)
+                rpc.tool(u"ui_update"_s, {{u"id"_s, u"details"_s},
+                    {u"notice"_s, Object {{u"text"_s, message}, {u"tone"_s, u"error"_s}}}});
+            else
+                folderIssue(message);
+        } else {
+            popupRows.remove(id);
+        }
+        removing.clear();
+    }
+
+    void operateTask(const QString& id, const QString& action)
+    {
+        if (auto* job = find(id)) {
+            if (action != u"select" && job->groupId.isEmpty())
+                operate(job, action == u"activate" ? primary(*job).value(u"id"_s).toString() : action);
+            return;
+        }
+        const auto task = folderTask(id);
+        if (task.files.isEmpty())
+            return;
+        if (action == u"details" || action == u"default" || action == u"activate" || action == u"select")
+            return showDetails(task);
+        if (action == u"reveal") {
+            const auto path = task.files.first()->groupRoot;
+            if (!QFileInfo(path).isDir())
+                return folderIssue(zh ? u"找不到下载目录"_s : u"Download folder not found."_s);
+            rpc.tool(u"open_item"_s, {{u"path"_s, path}},
+                [this](const QJsonValue&, const QString& error) { if (!error.isEmpty()) folderIssue(error); });
+            return;
+        }
+        if (action == u"remove" && task.state() != Transfer::Done) {
+            removing = id;
+            const auto text = zh ? u"确认取消后会删除未完成的临时文件，已下载的文件会保留"_s
+                                 : u"Confirm to discard partial downloads. Completed files will be kept."_s;
+            if (detailsId == id)
+                rpc.tool(u"ui_update"_s, {{u"id"_s, u"details"_s}, {u"notice"_s, Object {{u"text"_s, text}}}});
+            else
+                notice(text, false);
+            return update();
+        }
+        if ((action == u"confirm" && removing == id) || (action == u"remove" && task.state() == Transfer::Done)) {
+            cancelFolder(task);
+        } else if (action == u"pause" || action == u"resume") {
+            for (auto* job : task.files) {
+                if (action == u"pause" && (job->state == Transfer::Running || job->state == Transfer::Queued))
+                    job->pause();
+                if (action == u"resume" && (job->state == Transfer::Paused || job->state == Transfer::Failed)) {
+                    job->state = Transfer::Queued;
+                    follow(job);
+                }
+            }
+        } else {
+            return;
+        }
+        removing.clear();
+        schedule();
+    }
+
+    void listEvent(const Object& p)
+    {
+        const auto type = p.value(u"type"_s).toString();
+        const auto id = p.value(u"item"_s).toObject().value(u"id"_s).toString();
+        if (type == u"activate" || type == u"select")
+            operateTask(id, type);
+        else if (type == u"itemAction" || type == u"rowAction")
+            operateTask(id, p.value(u"action"_s).toString());
+    }
+
+    void clearCompleted()
+    {
+        for (const auto& task : downloadTasks(jobs)) {
+            // Finished files still belong to a partially downloaded folder.
+            if (task.state() == Transfer::Done) {
+                popupRows.remove(task.id());
+                for (auto* job : task.files) {
+                    jobs.removeOne(job);
+                    delete job;
+                }
+            }
+        }
+    }
+
     void removeJob(Transfer* job)
     {
         if (!job->discard())
             return notice(zh ? u"临时文件已变化或被占用，未移除"_s : u"Partial file changed or in use. Task kept."_s);
         if (removing == job->id)
             removing.clear();
-        popupRows.remove(job->id);
+        if (job->groupId.isEmpty() || folderTask(job->groupId).files.size() == 1)
+            popupRows.remove(job->taskId());
         jobs.removeOne(job);
         delete job;
     }
@@ -1053,6 +1448,20 @@ private:
     {
         if (!job)
             return;
+        if (action == u"open") {
+            if (job->state != Transfer::Done)
+                return;
+            const auto path = QDir(job->folder).filePath(job->name);
+            const auto report = [this](const QString& error) {
+                rpc.notify(u"winshun/notify"_s, {{u"toast"_s, true}, {u"title"_s,
+                    zh ? u"无法打开文件"_s : u"Cannot open file"_s}, {u"text"_s, error}});
+            };
+            if (!QFileInfo(path).isFile())
+                return report(zh ? u"文件已移动或删除"_s : u"The file was moved or deleted."_s);
+            rpc.tool(u"open_item"_s, {{u"path"_s, path}},
+                [report](const QJsonValue&, const QString& error) { if (!error.isEmpty()) report(error); });
+            return;
+        }
         if (action == u"reveal" && job->state == Transfer::Done) {
             rpc.tool(u"show_in_folder"_s, {{u"path"_s, QDir(job->folder).filePath(job->name)}},
                 [this](const QJsonValue&, const QString& error) { if (!error.isEmpty()) notice(error); });
@@ -1088,17 +1497,18 @@ private:
         if (method == u"appearance") {
             zh = p.value(u"locale"_s).toString() == u"zh";
             look = p.value(u"nativeLook"_s).toObject();
-            refreshPopup();
+            refreshPopup(downloadTasks(jobs));
         }
         if (method == u"ui/event" && p.value(u"windowId"_s).toString() == u"proxy")
             return proxyEvent(p);
+        if (method == u"ui/event" && p.value(u"windowId"_s).toString() == u"details")
+            return detailsEvent(p);
         if (method == u"ui/event" && p.value(u"windowId"_s).toString() == u"history") {
-            const auto type = p.value(u"type"_s).toString();
-            if (type == u"close") {
+            if (p.value(u"type"_s).toString() == u"close") {
                 historyOpen = false;
                 lastHistory = {};
-            } else if (type == u"activate" || type == u"itemAction" || type == u"rowAction") {
-                operate(find(p.value(u"item"_s).toObject().value(u"id"_s).toString()), u"reveal"_s);
+            } else {
+                listEvent(p);
             }
             return;
         }
@@ -1114,10 +1524,8 @@ private:
         if (type == u"close") {
             visible = false;
             removing.clear();
-        } else if (type == u"itemAction" || type == u"rowAction" || type == u"activate") {
-            auto* job = find(p.value(u"item"_s).toObject().value(u"id"_s).toString());
-            if (job)
-                operate(job, type == u"activate" ? primary(*job).value(u"id"_s).toString() : p.value(u"action"_s).toString());
+        } else if (type == u"itemAction" || type == u"rowAction" || type == u"activate" || type == u"select") {
+            listEvent(p);
         } else if ((type == u"submit" && id == u"url") || (type == u"click" && id == u"add")) {
             const auto values = p.value(u"values"_s).toObject();
             const auto why = add(values.value(u"url"_s).toString(), QDir::fromNativeSeparators(values.value(u"folder"_s).toString(folder())));
@@ -1133,17 +1541,14 @@ private:
         } else if (type == u"click" && id == u"setup") {
             showSetup();
         } else if (type == u"click") {
-            for (int i = int(jobs.size()) - 1; i >= 0; --i) {
-                auto* job = jobs[i];
+            if (id == u"clear")
+                clearCompleted();
+            for (auto* job : std::as_const(jobs)) {
                 if (id == u"pauseAll" && (job->state == Transfer::Running || job->state == Transfer::Queued))
                     job->pause();
                 if (id == u"resumeAll" && job->state == Transfer::Paused) {
                     job->state = Transfer::Queued;
                     follow(job);
-                }
-                if (id == u"clear" && job->state == Transfer::Done) {
-                    popupRows.remove(job->id);
-                    delete jobs.takeAt(i);
                 }
             }
             removing.clear();
@@ -1184,13 +1589,25 @@ private:
             {u"actions"_s, Array {Object {{u"id"_s, u"manage"_s}, {u"title"_s, zh ? u"打开"_s : u"Open"_s}}}},
             {u"subtitle"_s, zh ? u"新建下载，查看进度和历史记录"_s : u"New download, progress and history"_s}});
         if (interactive && text.isEmpty()) {
-            for (auto* job : jobs) {
+            for (const auto& task : downloadTasks(jobs)) {
                 if (items.size() >= p.value(u"limit"_s).toInt(200))
                     break;
-                const auto act = primary(*job);
-                items.append(Object {{u"id"_s, job->id}, {u"title"_s, job->name},
-                    {u"subtitle"_s, label(*job) + u" · "_s + detail(*job)}, {u"icon"_s, act.value(u"icon"_s)},
-                    {u"actions"_s, Array {Object {{u"id"_s, act.value(u"id"_s)}, {u"title"_s, act.value(u"text"_s)}}}}});
+                const auto action = [](const Object& control) {
+                    return Object {{u"id"_s, control.value(u"id"_s)}, {u"title"_s, control.value(u"text"_s)}};
+                };
+                const bool group = task.isFolder();
+                const auto* file = task.files.first();
+                const auto control = taskControl(task);
+                Array actions;
+                if (group)
+                    actions.append(action(detailsAction()));
+                actions.append(action(control));
+                if (!group && task.state() == Transfer::Done)
+                    actions.append(action(revealFileAction()));
+                const auto status = group ? folderLabel(task) + u" · "_s + folderDetail(task)
+                                          : label(*file) + u" · "_s + detail(*file);
+                items.append(Object {{u"id"_s, task.id()}, {u"title"_s, task.name()}, {u"subtitle"_s, status},
+                    {u"icon"_s, group ? u"ph:folder"_s : control.value(u"icon"_s).toString()}, {u"actions"_s, actions}});
             }
         }
         return {{u"items"_s, items}, {u"rerun"_s, interactive && text.isEmpty() && tick.isActive() ? 1 : 0}};
@@ -1219,8 +1636,8 @@ private:
             const auto path = QDir(QCoreApplication::applicationDirPath()).filePath(u"browser/manifest.json"_s);
             rpc.tool(u"show_in_folder"_s, {{u"path"_s, path}},
                 [this](const QJsonValue&, const QString& error) { if (!error.isEmpty()) notice(error); });
-        } else if (action == u"resume" || action == u"pause" || action == u"reveal") {
-            operate(find(item), action);
+        } else if (action == u"resume" || action == u"pause" || action == u"reveal" || action == u"open" || action == u"details" || action == u"default") {
+            operateTask(item, action);
         }
         Array effects;
         if (!why.isEmpty())
@@ -1242,14 +1659,14 @@ private:
     }
 
     Protocol& rpc;
-    Object settings, lastReport;
+    Object settings, lastReport, lastDetails;
     bool zh = true, hostUi = false, visible = false, readable = true, storageOk = true;
     bool proxyOpen = false;
     Http* proxyTest = nullptr;
     std::optional<FolderFetch> folderFetch;
     QString proxyPath;
     Object proxyValues;
-    QString queue, removing;
+    QString queue, removing, detailsId;
     QList<Transfer*> jobs;
     QTimer tick;
     int ticks = 0;
@@ -1264,6 +1681,7 @@ private:
     DownloadTray tray;
     struct PopupState { qint64 dismiss = 0, confirm = 0; };
     QHash<QString, PopupState> popupRows;
+    QHash<QString, FolderRate> folderRates;
     bool popupHidden = false;
     QElapsedTimer clock;
     QTimer popupTimer;

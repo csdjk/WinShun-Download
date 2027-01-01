@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QProcess>
@@ -48,9 +49,10 @@ class DownloadPluginTest : public QObject {
     QHash<int, Object> replies;
     QList<QByteArray> requests;
     QList<Object> notifications;
-    std::optional<TestWindow> window, history, proxy;
+    std::optional<TestWindow> window, history, proxy, details;
     QString proxyNotice;
     QString revealed;
+    QStringList opened;
     bool hold = false;
     int ranged = 0;
 
@@ -83,8 +85,11 @@ class DownloadPluginTest : public QObject {
                 const auto args = params.value(u"arguments"_s).toObject();
                 if (name == u"show_in_folder")
                     revealed = args.value(u"path"_s).toString();
+                if (name == u"open_item")
+                    opened.append(args.value(u"path"_s).toString());
                 const auto windowId = args.value(u"id"_s).toString();
-                auto& target = windowId == u"history" ? history : windowId == u"proxy" ? proxy : window;
+                auto& target = windowId == u"history" ? history : windowId == u"details" ? details
+                    : windowId == u"proxy" ? proxy : window;
                 if (windowId == u"proxy" && args.contains(u"notice"_s))
                     proxyNotice = args.value(u"notice"_s).toObject().value(u"text"_s).toString();
                 if (name == u"ui_open") {
@@ -92,6 +97,8 @@ class DownloadPluginTest : public QObject {
                     target.emplace(args);
                 } else if (name == u"ui_update" && target) {
                     target->update(args);
+                } else if (name == u"ui_close" && windowId == u"details") {
+                    details.reset();
                 }
                 send({{u"id"_s, id}, {u"result"_s, Object {}}});
             } else if (method == u"winshun/notify") {
@@ -151,7 +158,8 @@ class DownloadPluginTest : public QObject {
             work = dir;
         }
         const QByteArrayView test(QTest::currentTestFunction());
-        const bool hostUi = test == "queryAndWindow" || test == "historyAndReveal" || test.startsWith("progress") || test.startsWith("proxy");
+        const bool hostUi = test == "queryAndWindow" || test == "historyAndReveal" || test.startsWith("folderTask")
+            || test.startsWith("progress") || test.startsWith("proxy");
         const auto initialized = call(u"initialize"_s, {{u"locale"_s, u"en"_s}, {u"dataDir"_s, work},
             {u"capabilities"_s, Object {{u"hostUi"_s, hostUi}}},
             {u"settings"_s, Object {{u"folder"_s, work}, {u"connections"_s, u"4"_s}, {u"parallel"_s, u"1"_s}}}});
@@ -186,10 +194,57 @@ class DownloadPluginTest : public QObject {
             {u"item"_s, Object {{u"id"_s, id}}}, {u"text"_s, text}});
     }
 
-    void event(const QString& type, const QString& id, const QString& item = {}, const QString& action = {}, const Object& values = {})
+    void event(const QString& type, const QString& id, const QString& item = {}, const QString& action = {},
+        const Object& values = {}, const QString& windowId = u"main"_s)
     {
-        send({{u"method"_s, u"ui/event"_s}, {u"params"_s, Object {{u"windowId"_s, u"main"_s}, {u"type"_s, type},
+        send({{u"method"_s, u"ui/event"_s}, {u"params"_s, Object {{u"windowId"_s, windowId}, {u"type"_s, type},
             {u"id"_s, id}, {u"item"_s, Object {{u"id"_s, item}}}, {u"action"_s, action}, {u"values"_s, values}}}});
+    }
+
+    static Array listItems(const std::optional<TestWindow>& target, const QString& id)
+    {
+        if (!target)
+            return {};
+        for (const auto& node : target->body)
+            if (node.toObject().value(u"id"_s) == id)
+                return node.toObject().value(u"items"_s).toArray();
+        return {};
+    }
+
+    static QString primaryAction(const Object& row)
+    {
+        const auto actions = row.value(u"actions"_s).toArray();
+        return actions.isEmpty() ? QString() : actions.first().toObject().value(u"id"_s).toString();
+    }
+
+    Object record(const QString& name, const QString& group, bool done = false) const
+    {
+        Object row {{u"id"_s, QUuid::createUuid().toString(QUuid::WithoutBraces)}, {u"name"_s, name},
+            {u"folder"_s, work}, {u"done"_s, done}, {u"total"_s, done ? 4 : -1}};
+        if (!done)
+            row.insert(u"url"_s, link + name);
+        if (!group.isEmpty()) {
+            row.insert(u"groupId"_s, group);
+            row.insert(u"groupRoot"_s, work);
+        }
+        return row;
+    }
+
+    // Start with a saved queue so the real scheduler and popup can be tested
+    // against the loopback server without relying on GitHub or browser setup.
+    void restoreQueue(const Array& rows)
+    {
+        stop();
+        auto json = QJsonDocument(rows).toJson(QJsonDocument::Compact);
+        DATA_BLOB plain {DWORD(json.size()), reinterpret_cast<BYTE*>(json.data())}, encrypted {};
+        QVERIFY(CryptProtectData(&plain, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &encrypted));
+        const QByteArray data(reinterpret_cast<const char*>(encrypted.pbData), encrypted.cbData);
+        LocalFree(encrypted.pbData);
+        QFile file(path(u"downloads.dat"_s));
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(file.write(data), data.size());
+        file.close();
+        start();
     }
 
     void respond(QTcpSocket* socket, const QByteArray& message)
@@ -326,9 +381,11 @@ private slots:
         notifications.clear();
         window.reset();
         history.reset();
+        details.reset();
         proxy.reset();
         proxyNotice.clear();
         revealed.clear();
+        opened.clear();
         start();
     }
 
@@ -510,6 +567,24 @@ private slots:
             {u"windowId"_s, u"history"_s}, {u"type"_s, u"itemAction"_s}, {u"id"_s, u"completed"_s},
             {u"item"_s, latest}, {u"action"_s, u"reveal"_s}}}});
         QTRY_COMPARE(QFileInfo(revealed), QFileInfo(path(u"_CON (1).txt"_s)));
+        QVERIFY(opened.isEmpty()); // completion and reveal never launch the file
+        const auto actions = latest.value(u"actions"_s).toArray();
+        QCOMPARE(actions.first().toObject().value(u"id"_s).toString(), u"open"_s);
+        QCOMPARE(actions.at(1).toObject().value(u"id"_s).toString(), u"reveal"_s);
+        const auto latestId = latest.value(u"id"_s).toString();
+        event(u"itemAction"_s, u"completed"_s, latestId, u"open"_s, {}, u"history"_s);
+        QTRY_COMPARE(opened.size(), 1);
+        QCOMPARE(QFileInfo(opened.last()), QFileInfo(path(u"_CON (1).txt"_s)));
+        const auto originalId = entries().last().toObject().value(u"id"_s).toString();
+        event(u"itemAction"_s, u"completed"_s, originalId, u"open"_s, {}, u"history"_s);
+        QTRY_COMPARE(opened.size(), 2);
+        QCOMPARE(QFileInfo(opened.last()), QFileInfo(path(u"_CON.txt"_s)));
+        QVERIFY(QFile::rename(path(u"_CON.txt"_s), path(u"moved.txt"_s)));
+        notifications.clear();
+        event(u"itemAction"_s, u"completed"_s, originalId, u"open"_s, {}, u"history"_s);
+        QTRY_VERIFY(!notifications.isEmpty());
+        QCOMPARE(notifications.last().value(u"title"_s).toString(), u"Cannot open file"_s);
+        QCOMPARE(opened.size(), 2);
         event(u"click"_s, u"clear"_s);
         QTRY_VERIFY(entries().isEmpty());
         QCOMPARE(read(revealed), QByteArray("plain"));
@@ -579,6 +654,158 @@ private:
     }
 
 private slots:
+    void folderTaskHistory()
+    {
+        const auto finished = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto partial = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto root = QDir(work).dirName();
+        restoreQueue({record(u"old.bin"_s, {}, true), record(u"a.bin"_s, finished, true),
+            record(u"b.bin"_s, finished, true), record(u"c.bin"_s, partial, true), record(u"d.bin"_s, partial)});
+        const auto launcher = query();
+        QCOMPARE(launcher.size(), 4); // Manage, a legacy file and two batches in the same folder.
+        QSet<QString> batches;
+        for (const auto& value : launcher) {
+            const auto row = value.toObject();
+            if (row.value(u"title"_s) == root) {
+                QCOMPARE(primaryAction(row), u"details"_s);
+                batches.insert(row.value(u"id"_s).toString());
+            }
+        }
+        QCOMPARE(batches.size(), 2);
+        action(u"manage"_s);
+        QCOMPARE(listItems(window, u"jobs"_s).size(), 3);
+        event(u"click"_s, u"history"_s);
+        QTRY_COMPARE(listItems(history, u"completed"_s).size(), 2);
+        const auto entries = listItems(history, u"completed"_s);
+        QVERIFY(QJsonDocument(entries).toJson().contains("old.bin"));
+        for (const auto& value : entries) {
+            const auto row = value.toObject();
+            if (row.value(u"title"_s) == root)
+                event(u"activate"_s, u"completed"_s, row.value(u"id"_s).toString(), {}, {}, u"history"_s);
+        }
+        QTRY_COMPARE(listItems(details, u"files"_s).size(), 2);
+        const auto files = QJsonDocument(listItems(details, u"files"_s)).toJson();
+        QVERIFY(files.contains("a.bin") && files.contains("b.bin"));
+        event(u"click"_s, u"clear"_s);
+        QTRY_VERIFY(listItems(history, u"completed"_s).isEmpty());
+        QTRY_COMPARE(listItems(window, u"jobs"_s).size(), 1);
+        stop();
+        details.reset();
+        start();
+        const auto restored = query();
+        QCOMPARE(restored.size(), 2);
+        const auto remaining = restored.last().toObject();
+        QCOMPARE(remaining.value(u"title"_s).toString(), root);
+        action(remaining.value(u"id"_s).toString(), {}, u"details"_s);
+        QTRY_COMPARE(listItems(details, u"files"_s).size(), 2);
+        const auto kept = QJsonDocument(listItems(details, u"files"_s)).toJson();
+        QVERIFY(kept.contains("c.bin") && kept.contains("d.bin"));
+        QVERIFY(requests.isEmpty());
+    }
+
+    void folderTaskControls()
+    {
+        const auto group = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto first = record(u"first.bin"_s, group);
+        const auto second = record(u"second.bin"_s, group);
+        restoreQueue({first, second});
+        const auto childAction = [&](const Object& file) {
+            for (const auto& row : listItems(details, u"files"_s))
+                if (row.toObject().value(u"id"_s) == file.value(u"id"_s))
+                    return primaryAction(row.toObject());
+            return QString();
+        };
+        action(u"manage"_s);
+        const auto jobs = listItems(window, u"jobs"_s);
+        QCOMPARE(jobs.size(), 1);
+        const auto id = jobs.first().toObject().value(u"id"_s).toString();
+        hold = true;
+        event(u"itemAction"_s, u"jobs"_s, id, u"resume"_s);
+        QTRY_COMPARE(ranged, 4);
+        QTRY_VERIFY(caption().contains(QDir(work).dirName()));
+        QVERIFY(!caption().contains(u" | ")); // The popup exposes one row for the whole folder.
+        pressPopup(u"Details"_s);
+        QTRY_COMPARE(listItems(details, u"files"_s).size(), 2);
+        QCOMPARE(childAction(first), u"pause"_s);
+        event(u"itemAction"_s, u"jobs"_s, id, u"pause"_s);
+        QTRY_COMPARE(childAction(first), u"resume"_s);
+        QCOMPARE(childAction(second), u"resume"_s);
+        hold = false;
+        event(u"itemAction"_s, u"files"_s, first.value(u"id"_s).toString(), u"resume"_s, {}, u"details"_s);
+        QTRY_COMPARE(childAction(first), u"open"_s);
+        event(u"itemAction"_s, u"files"_s, first.value(u"id"_s).toString(), u"open"_s, {}, u"details"_s);
+        QTRY_COMPARE(opened.size(), 1);
+        QCOMPARE(QFileInfo(opened.last()), QFileInfo(path(u"first.bin"_s)));
+        QCOMPARE(read(path(u"first.bin"_s)), payload);
+        QCOMPARE(childAction(second), u"resume"_s);
+        QVERIFY(!QFileInfo::exists(path(u"second.bin"_s)));
+        event(u"click"_s, u"history"_s);
+        QTRY_VERIFY(history.has_value());
+        QVERIFY(listItems(history, u"completed"_s).isEmpty());
+        event(u"itemAction"_s, u"jobs"_s, id, u"resume"_s);
+        QTRY_COMPARE(listItems(history, u"completed"_s).size(), 1);
+        QTRY_COMPARE(childAction(second), u"open"_s);
+        QCOMPARE(read(path(u"second.bin"_s)), payload);
+        QCOMPARE(query().size(), 2);
+        event(u"click"_s, u"clear"_s);
+        QTRY_COMPARE(query().size(), 1);
+        QCOMPARE(read(path(u"first.bin"_s)), payload);
+        QCOMPARE(read(path(u"second.bin"_s)), payload);
+    }
+
+    void folderTaskCancel()
+    {
+        const auto group = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        restoreQueue({record(u"active.bin"_s, group), record(u"queued.bin"_s, group), record(u"other.bin"_s, {})});
+        hold = true;
+        action(u"manage"_s);
+        const auto jobs = listItems(window, u"jobs"_s);
+        QCOMPARE(jobs.size(), 2);
+        for (const auto& row : jobs)
+            if (row.toObject().value(u"title"_s) == QDir(work).dirName())
+                event(u"itemAction"_s, u"jobs"_s, row.toObject().value(u"id"_s).toString(), u"resume"_s);
+        QTRY_COMPARE(ranged, 4);
+        pressPopup(u"Cancel"_s);
+        QTest::qWait(int(GetDoubleClickTime()) + 100);
+        QCOMPARE(query().size(), 3);
+        pressPopup(u"Confirm"_s);
+        QTRY_COMPARE(query().size(), 2);
+        QVERIFY(!QFileInfo::exists(path(u"other.bin"_s)));
+        hold = false;
+        event(u"click"_s, u"resumeAll"_s);
+        QTRY_COMPARE(read(path(u"other.bin"_s)), payload);
+        QCOMPARE(query().size(), 2);
+        QVERIFY(!QFileInfo::exists(path(u"active.bin"_s)));
+        QVERIFY(!QFileInfo::exists(path(u"queued.bin"_s)));
+        QVERIFY(QDir(work).entryList({u"*.part"_s}, QDir::Files | QDir::Hidden).isEmpty());
+    }
+
+    void folderTaskPartialFailure()
+    {
+        const auto group = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        restoreQueue({record(u"ok.bin"_s, group), record(u"missing.bin"_s, group)});
+        action(u"manage"_s);
+        const auto id = listItems(window, u"jobs"_s).first().toObject().value(u"id"_s).toString();
+        event(u"select"_s, u"jobs"_s, id);
+        QTRY_COMPARE(listItems(details, u"files"_s).size(), 2);
+        const auto click = [&](const QString& buttonId) {
+            event(u"click"_s, buttonId, {}, {}, {}, u"details"_s);
+        };
+        click(u"toggle"_s);
+        QTRY_VERIFY(QJsonDocument(listItems(details, u"files"_s)).toJson().contains("HTTP 404"));
+        QCOMPARE(read(path(u"ok.bin"_s)), payload);
+        QCOMPARE(listItems(window, u"jobs"_s).size(), 1);
+        QCOMPARE(notifications.size(), 1);
+        QCOMPARE(notifications.first().value(u"title"_s).toString(), u"Download failed"_s);
+        click(u"cancel"_s);
+        click(u"cancel"_s); // a double click is not consent to discard
+        QCOMPARE(query().size(), 2);
+        click(u"confirmCancel"_s);
+        QTRY_COMPARE(query().size(), 1);
+        QCOMPARE(read(path(u"ok.bin"_s)), payload);
+        QVERIFY(!QFileInfo::exists(path(u"missing.bin"_s)));
+    }
+
     void progressTrayMenu()
     {
         hold = true;
@@ -766,6 +993,10 @@ private slots:
         pressPopup(u"Resume"_s);
         QTRY_VERIFY(caption().contains(u"Complete"));
         QCOMPARE(read(path(u"progress.bin"_s)), payload);
+        QVERIFY(opened.isEmpty());
+        pressPopup(u"Open file"_s);
+        QTRY_COMPARE(opened.size(), 1);
+        QCOMPARE(QFileInfo(opened.last()), QFileInfo(path(u"progress.bin"_s)));
         pressPopup(u"Show in folder"_s);
         QTRY_COMPARE(QFileInfo(revealed), QFileInfo(path(u"progress.bin"_s)));
         hold = true;

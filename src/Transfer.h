@@ -34,6 +34,9 @@ public:
     void sample();
 
     QString id;
+    // Only files submitted together by a GitHub folder action share a task.
+    QString groupId, groupRoot;
+    const QString& taskId() const { return groupId.isEmpty() ? id : groupId; }
     QUrl url;
     QString folder;
     QString name;

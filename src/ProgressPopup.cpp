@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <utility>
+#include <windowsx.h>
 
 using namespace Qt::StringLiterals;
 
@@ -72,6 +73,20 @@ int ProgressPopup::pageSize() const
 int ProgressPopup::maxOffset() const
 {
     return int(model.rows.size()) - pageSize();
+}
+
+int ProgressPopup::folderRowAt(POINT point) const
+{
+    // While captured, mouse-up may be outside the popup or over a button.
+    if (ChildWindowFromPointEx(window, point, CWP_SKIPINVISIBLE) != window
+        || (maxOffset() > 0 && point.x >= thumb().left - px(5)))
+        return -1;
+    for (int i = 0; i < pageSize(); ++i) {
+        const int top = header + i * rowHeight;
+        if (point.y >= px(top) && point.y < px(top + rowHeight) && model.rows.at(offset + i).folder)
+            return i;
+    }
+    return -1;
 }
 
 void ProgressPopup::display(Model next, const QJsonObject& look)
@@ -178,7 +193,9 @@ void ProgressPopup::updatePage(bool force)
         if (!force && bindings[i] == button)
             return;
         const auto ctl = controls[i];
-        // A file can disappear while the mouse button is held down.
+        // Cancel a pending click if its row disappears or scrolls away.
+        if (pressedRow >= 0 && i == firstDetails + pressedRow && GetCapture() == window)
+            ReleaseCapture();
         if (GetCapture() == ctl)
             SendMessageW(ctl, WM_CANCELMODE, 0, 0);
         bindings[i] = button;
@@ -196,6 +213,7 @@ void ProgressPopup::updatePage(bool force)
         if (i >= pageSize()) {
             bind(2 * i, {}, 0, 0, 0);
             bind(2 * i + 1, {}, 0, 0, 0);
+            bind(firstDetails + i, {}, 0, 0, 0);
             continue;
         }
         const auto& row = model.rows.at(offset + i);
@@ -205,6 +223,9 @@ void ProgressPopup::updatePage(bool force)
         const int y = header + rowHeight * i + 7;
         bind(2 * i, row.primary, right - px(146), y, row.cancel.label.isEmpty() ? 146 : 66);
         bind(2 * i + 1, row.cancel, right - px(74), y, 74);
+        const auto auxiliary = row.folder ? Button {Details, model.details, row.id} : row.auxiliary;
+        const int auxiliaryWidth = row.folder ? detailsWidth : revealWidth;
+        bind(firstDetails + i, auxiliary, right - px(auxiliaryWidth), y + 44, auxiliaryWidth);
     }
     const int y = header + pageSize() * rowHeight + 10;
     bind(history, {History, model.history, {}}, px(17), y, 105);
@@ -258,7 +279,9 @@ void ProgressPopup::paint(HDC dest)
             track.right = pad + std::max(1, int(double(width - 2 * pad) * std::min(1., row.progress)));
             fill(dc, track, accent, px(3));
         }
-        text(dc, row.detail, {pad, px(top + 52), width - pad, px(top + 80)}, 13, muted, DT_END_ELLIPSIS);
+        const int detailEnd = width - pad - (row.folder ? px(detailsWidth + 6)
+            : !row.auxiliary.label.isEmpty() ? px(revealWidth + 6) : 0);
+        text(dc, row.detail, {pad, px(top + 52), detailEnd, px(top + 80)}, 13, muted, DT_END_ELLIPSIS);
     }
     if (maxOffset() > 0)
         fill(dc, thumb(), muted, px(3));
@@ -274,14 +297,16 @@ void ProgressPopup::drawButton(const DRAWITEMSTRUCT& item)
     if (index >= count)
         return;
     const auto& button = bindings[index];
-    const bool link = button.action == History;
+    const bool details = button.action == Details;
+    const bool link = button.action == History || details;
     const bool pressed = item.itemState & ODS_SELECTED;
     const auto bg = pressed ? u"pressed"_s : (item.itemState & ODS_HOTLIGHT) ? u"controlHover"_s : u"control"_s;
     fill(item.hDC, item.rcItem, background);
-    if (!link || pressed)
+    if (!link || pressed || (details && (item.itemState & ODS_HOTLIGHT)))
         fill(item.hDC, item.rcItem, color(bg, COLOR_BTNFACE), px(theme.value(u"controlRadius"_s).toInt(6)));
     const auto ink = link ? u"accent"_s : (button.action == Cancel || button.action == Confirm) ? u"danger"_s : u"text"_s;
-    text(item.hDC, button.label, item.rcItem, 13, color(ink, COLOR_BTNTEXT), link ? DT_LEFT : DT_CENTER);
+    text(item.hDC, details ? button.label + u" ›"_s : button.label, item.rcItem, 13, color(ink, COLOR_BTNTEXT),
+         button.action == History ? DT_LEFT : DT_CENTER);
 }
 
 LRESULT CALLBACK ProgressPopup::handle(HWND hwnd, UINT message, WPARAM w, LPARAM l)
@@ -293,6 +318,16 @@ LRESULT CALLBACK ProgressPopup::handle(HWND hwnd, UINT message, WPARAM w, LPARAM
         return DefWindowProcW(hwnd, message, w, l);
     switch (message) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_SETCURSOR: {
+        POINT point {};
+        const int index = HWND(w) == hwnd ? -1 : GetDlgCtrlID(HWND(w)) - 1;
+        if (LOWORD(l) == HTCLIENT && ((index >= firstDetails && index < count)
+            || (HWND(w) == hwnd && GetCursorPos(&point) && ScreenToClient(hwnd, &point) && self->folderRowAt(point) >= 0))) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    }
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps {};
@@ -315,6 +350,11 @@ LRESULT CALLBACK ProgressPopup::handle(HWND hwnd, UINT message, WPARAM w, LPARAM
         self->wheel %= WHEEL_DELTA;
         return 0;
     case WM_LBUTTONDOWN:
+        self->pressedRow = self->folderRowAt({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
+        if (self->pressedRow >= 0) {
+            SetCapture(hwnd);
+            return 0;
+        }
         if (self->maxOffset() > 0) {
             const auto bar = self->thumb();
             const int y = HIWORD(l);
@@ -338,11 +378,19 @@ LRESULT CALLBACK ProgressPopup::handle(HWND hwnd, UINT message, WPARAM w, LPARAM
         }
         return 0;
     case WM_LBUTTONUP:
-        if (GetCapture() == hwnd)
+        if (GetCapture() == hwnd) {
+            const int row = self->pressedRow;
+            QString id;
+            if (row >= 0 && row == self->folderRowAt({GET_X_LPARAM(l), GET_Y_LPARAM(l)}))
+                id = self->bindings[firstDetails + row].id;
             ReleaseCapture();
+            if (!id.isEmpty() && self->clicked)
+                self->clicked(Details, id);
+        }
         return 0;
     case WM_CAPTURECHANGED:
         self->drag = -1;
+        self->pressedRow = -1;
         return 0;
     case WM_CLOSE:
         if (self->clicked)

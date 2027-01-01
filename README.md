@@ -1,10 +1,10 @@
 # Win顺下载管理
 
-[下载插件 1.9.3](https://github.com/csdjk/WinShun-Download/releases/download/v1.9.3/csdjk.download-1.9.3.wsplugin) · [浏览器扩展 1.3.1](https://github.com/csdjk/WinShun-Download/releases/download/v1.9.3/WinShun-Download-Browser-1.3.1.zip) · [更新说明](https://github.com/csdjk/WinShun-Download/releases/tag/v1.9.3) · [所有版本](https://github.com/csdjk/WinShun-Download/releases)
+[下载插件 1.9.4](https://github.com/csdjk/WinShun-Download/releases/download/v1.9.4/csdjk.download-1.9.4.wsplugin) · [浏览器扩展 1.3.1](https://github.com/csdjk/WinShun-Download/releases/download/v1.9.4/WinShun-Download-Browser-1.3.1.zip) · [更新说明](https://github.com/csdjk/WinShun-Download/releases/tag/v1.9.4) · [所有版本](https://github.com/csdjk/WinShun-Download/releases)
 
 `csdjk.download` 是由 [csdjk](https://github.com/csdjk) 维护的 Win顺社区原生插件。支持下载公开 GitHub 文件夹、多任务排队、分段下载、断点续传、独立代理和按域名分流。可选的浏览器扩展支持接管下载和查找当前页面的视频。
 
-WinShun Downloads is a community plugin for Windows x64. Paste a public GitHub folder URL into WinShun, select **Download GitHub folder** and press Enter. You can also type `dm` followed by a space and the URL. Files keep their subfolders, and each download can be paused, resumed or retried independently.
+WinShun Downloads is a community plugin for Windows x64. Paste a public GitHub folder URL into WinShun, select **Download GitHub folder** and press Enter. You can also type `dm` followed by a space and the URL. Files keep their subfolders. A GitHub folder appears as one grouped task; open Details to view, pause, resume or retry individual files. Completed files can be opened directly from the popup or download history, or revealed in File Explorer.
 
 在 Win顺 里输入 `dm ` 或 `下载 `，按回车打开任务窗口。也可以直接输入 `dm https://example.org/archive.zip`，把示例换成你的文件直链，按回车开始下载。输入时不会联网。
 
@@ -16,7 +16,9 @@ WinShun Downloads is a community plugin for Windows x64. Paste a public GitHub f
 dm https://github.com/zeroruka/GI-Assets/tree/main/Models/Characters/Ganyu
 ```
 
-插件会在保存位置创建 `Ganyu` 文件夹，保留 `Default`、`Yu` 和它们的子目录。只下载所选目录中的普通文件，跳过符号链接和子模块。每个文件都可以单独暂停、继续或重试。只要一个文件时，把 GitHub 的 `/blob/` 文件地址粘贴到 `dm ` 后面即可。
+插件会在保存位置创建 `Ganyu` 文件夹，保留 `Default`、`Yu` 和它们的子目录。只下载所选目录中的普通文件，跳过符号链接和子模块。只要一个文件时，把 GitHub 的 `/blob/` 文件地址粘贴到 `dm ` 后面即可。
+
+从 1.9.4 起，一个 GitHub 文件夹在 `dm`、下载任务和浮窗中各占一行。选中目录按回车或点击「详情」，可按文件名或子目录查找文件，查看进度，单独暂停、继续或重试。也可以整组暂停、继续和取消。取消时保留已下载好的文件。整组完成后，下载历史只显示一条目录记录。
 
 每次最多添加 1000 个文件。遇到 GitHub 接口限流或仓库清单被截断，插件会改为逐个读取公开目录，最多读取 1000 个目录。清单不完整或下载列表空间不足时，这一批不会开始下载。可以改选较小的子目录，或先清理已完成的记录。
 
@@ -30,11 +32,11 @@ dm https://github.com/zeroruka/GI-Assets/tree/main/Models/Characters/Ganyu
 
 - **新建任务**　窗口内可选保存位置，或在插件设置里改默认位置。默认使用 Windows 的「下载」文件夹。同名文件自动加序号。
 - **任务栏托盘**　开始下载后，单击右下角的蓝色下载图标可收起或显示浮窗。找不到图标时，点任务栏的「∧」展开隐藏图标。悬停可查看任务数、总进度和速度，大小未知时显示已下载的数据量。右键可打开「下载管理」「下载历史」，也能全部暂停或继续。这批任务结束后，图标自动消失。
-- **查看进度**　右下角浮窗一次最多显示 3 个文件。用滚轮或拖动右侧滚动条查看更多任务。点「收起」后下载会在后台继续。也可以输入 `dm` 打开「下载管理」，点「显示浮窗」。每个文件完成后保留 3 秒，列表空了浮窗会自动收起。
+- **查看进度**　右下角浮窗一次最多显示 3 个任务。用滚轮或拖动右侧滚动条查看更多任务。点「收起」后下载会在后台继续。也可以输入 `dm` 打开「下载管理」，点「显示浮窗」。任务完成后短暂保留，列表空了浮窗会自动收起。
 - **管理下载**　每个文件都可以单独暂停和继续，排队时也可以暂停。点「取消」再点「确认取消」会停止该任务并移除临时文件。「全部暂停」和「全部继续」对浮窗列表中的任务生效，包括滚动后才能看到的任务。
-- **查找文件**　在浮窗或 `dm` 任务窗口点「下载历史」，输入文件名筛选已完成的下载。点「打开所在目录」可在资源管理器中选中文件。
+- **查找文件**　在浮窗或 `dm` 任务窗口点「下载历史」，输入文件名筛选已完成的下载。下载完成后的浮窗和下载历史均可点「打开文件」，使用系统默认程序打开；「打开所在目录」仍可在资源管理器中选中文件。不会自动打开下载文件。
 - **控制队列**　默认同时下载两个文件，可设为 1–4 个。每个文件的连接上限可选 1、2、4、8、16、32，默认 32。浮窗的「连接」显示当前请求数。关闭窗口后继续下载。
-- **键盘操作**　在 `dm ` 的搜索结果里选择任务，按回车暂停、继续、重试或定位。Win顺 退出后，未完成任务会在下次启动时显示为暂停，点「全部继续」可恢复。
+- **键盘操作**　在 `dm ` 的搜索结果里选择任务，按回车暂停、继续、重试或打开已下载文件。Win顺 退出后，未完成任务会在下次启动时显示为暂停，点「全部继续」可恢复。
 - **清理记录**　下载列表最多容纳 2000 条任务。清除完成记录会保留下载的文件。在任务窗口移除未完成任务时，先暂停，再确认删除该任务的临时文件。卸载前建议先处理未完成任务。
 
 ## 网络代理
@@ -90,7 +92,7 @@ dm https://github.com/zeroruka/GI-Assets/tree/main/Models/Characters/Ganyu
 
 ## 源码、构建和验证
 
-下载管理 1.9.3 对应源码标签 [v1.9.3](https://github.com/csdjk/WinShun-Download/tree/v1.9.3)，内含浏览器扩展 1.3.1。采用 MIT 许可证，详见 [LICENSE](LICENSE) 和 [第三方组件说明](THIRD-PARTY.md)。
+下载管理 1.9.4 对应源码标签 [v1.9.4](https://github.com/csdjk/WinShun-Download/tree/v1.9.4)，内含浏览器扩展 1.3.1。采用 MIT 许可证，详见 [LICENSE](LICENSE) 和 [第三方组件说明](THIRD-PARTY.md)。
 
 准备 Windows x64、Visual Studio 2022 的 C++ 桌面开发工具及 Windows SDK、CMake 3.22+、Qt 6.12.0 MSVC 2022 x64（含 Network、Test 与 Schannel）和 Node.js 22.7+。在 x64 Developer PowerShell 中运行，将第一行改为本机的 Qt 安装目录。
 

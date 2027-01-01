@@ -13,7 +13,7 @@ namespace downloads {
 // uses the host's nativeLook and never takes activation from the browser.
 class ProgressPopup {
 public:
-    enum Action { History, Pause, Resume, Cancel, Confirm, Reveal, Hide, PauseAll, ResumeAll };
+    enum Action { History, Pause, Resume, Cancel, Confirm, Reveal, Hide, PauseAll, ResumeAll, Details, Open };
     struct Button {
         Action action = Hide;
         QString label, id;
@@ -22,11 +22,12 @@ public:
     struct Row {
         QString id, name, status, detail;
         double progress = -1;
-        Button primary, cancel;
+        Button primary, cancel, auxiliary;
+        bool folder = false;
     };
     struct Model {
         QList<Row> rows;
-        QString title, history, hide;
+        QString title, history, hide, details;
         Button bulk;
     };
     ~ProgressPopup();
@@ -42,6 +43,7 @@ private:
     void updatePage(bool force = false);
     int pageSize() const;
     int maxOffset() const;
+    int folderRowAt(POINT point) const;
     RECT thumb() const;
     void paint(HDC dc);
     void drawButton(const DRAWITEMSTRUCT& item);
@@ -51,10 +53,11 @@ private:
 
     HWND window = nullptr;
     static constexpr int maxRows = 3, header = 46, rowHeight = 86, footer = 50;
-    static constexpr int history = maxRows * 2, bulk = history + 1, collapse = bulk + 1, count = collapse + 1;
+    static constexpr int history = maxRows * 2, bulk = history + 1, collapse = bulk + 1;
+    static constexpr int firstDetails = collapse + 1, count = firstDetails + maxRows, detailsWidth = 74, revealWidth = 128;
     std::array<HWND, count> controls {};
     std::array<Button, count> bindings {};
-    int offset = 0, wheel = 0, drag = -1, capacity = maxRows;
+    int offset = 0, wheel = 0, drag = -1, pressedRow = -1, capacity = maxRows;
     UINT dpi = 96;
     Model model;
     QJsonObject theme;
